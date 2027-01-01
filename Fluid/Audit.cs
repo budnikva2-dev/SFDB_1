@@ -8,8 +8,10 @@ namespace SFDB_1.Fluid;
 
 /// <summary>
 /// Постоянные проверки физических инвариантов решателя (аудит точности).
-/// Запуск: SFDB_1.exe --audit [путь_отчёта]; код выхода 0 — все зелёные, 1 — есть красные.
-/// Эталон каждой проверки — закон сохранения или аналитическая формула, а не подогнанный порог.
+/// Запуск: SFDB_1.exe --audit [путь]; код выхода 0 — все зелёные, 1 — есть красные.
+/// Эталон — закон сохранения или аналитическая формула, не подогнанный порог.
+/// Сетка cell=4 px (Dx=0.04 м) — как в UI по умолчанию и в SFDB_1.Smoke.
+/// Во всех тестах, кроме T8, внешнее кольцо — стенка (как в реальном эскизе).
 /// </summary>
 public static class Audit
 {
@@ -18,13 +20,23 @@ public static class Audit
     const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
     static readonly CultureInfo IC = CultureInfo.InvariantCulture;
 
-    static FluidSolver New(int w, int h, params int[] openRows)
+    static FluidSolver New(int w, int h, int cell, params int[] openRows)
     {
-        var s = new FluidSolver(1, 0, 0, w, h);          // 1 px = 1 см → Dx = 0.01 м
+        var s = new FluidSolver(cell, 0, 0, w, h);
         s.Solid = new byte[w * h];
         for (int j = 0; j < h; j++)
             for (int i = 0; i < w; i++)
-                s.Solid[j * w + i] = openRows.Contains(j) ? (byte)0 : (byte)1;
+            {
+                bool ring = i == 0 || i == w - 1 || j == 0 || j == h - 1;
+                s.Solid[j * w + i] = (byte)(!ring && openRows.Contains(j) ? 0 : 1);
+            }
+        s.Initialize();
+        return s;
+    }
+    static FluidSolver NewAllOpen(int w, int h, int cell)
+    {
+        var s = new FluidSolver(cell, 0, 0, w, h);
+        s.Solid = new byte[w * h];
         s.Initialize();
         return s;
     }
@@ -39,6 +51,8 @@ public static class Audit
         for (int c = 0; c < Components.Count; c++) y[c] = s.F[c][k];
         return y;
     }
+    static double Mu(FluidSolver s, int k)
+        => MixtureProps.Viscosity(Y(s, k), Components.Atmosphere + s.P[k], s.T[k]);
     static string N(double v) => v.ToString("G6", IC);
     static void Check(string id, string law, bool ok, string numbers)
     {
@@ -48,72 +62,78 @@ public static class Audit
         log.AppendLine($"        замер : {numbers}");
     }
 
-    // T1 — закон сохранения массы при переменной плотности (ожидаемо ЗЕЛЁНАЯ, страж от регрессий)
+    // T1 — сохранение массы при переменной плотности
     static void T1()
     {
-        var s = New(2, 1, 0);
+        var s = New(4, 3, 4, 1);
+        int a = Ci(s, 1, 1), b = Ci(s, 2, 1);
         var S = (float[][])Fld(s, "S")!;
-        for (int c = 0; c < Components.Count; c++) { S[c][0] = 0f; S[c][1] = 0f; }
-        S[0][0] = 0.7f; S[0][1] = 1.2f;
+        for (int c = 0; c < Components.Count; c++) { S[c][a] = 0f; S[c][b] = 0f; }
+        S[0][a] = 0.7f; S[0][b] = 1.2f;
         Call(s, "DeriveFields");
-        int f = Ui(s, 1, 0);
-        s.U[f] = 1.0f; s.P[0] = 0f; s.P[1] = 0f;
-        double scale = s.Rho[0] * 1.0 * s.Dx;
+        s.U[Ui(s, 2, 1)] = 1.0f; s.P[a] = 0f; s.P[b] = 0f;
+        double scale = s.Rho[a] * 1.0 * s.Dx;
         Call(s, "Project", 1e-3);
         Check("T1 масса при переменной плотности",
             "после проекции netMass = 0 при любых rho соседних ячеек",
             s.MaxDivergence <= 1e-6 * scale,
-            $"rho={N(s.Rho[0])}/{N(s.Rho[1])}, поток до={N(scale)}, MaxDivergence={N(s.MaxDivergence)}, итераций={s.PressureIterations}");
+            $"Dx={N(s.Dx)}, rho={N(s.Rho[a])}/{N(s.Rho[b])}, поток до={N(scale)}, MaxDiv={N(s.MaxDivergence)}, итераций={s.PressureIterations}");
     }
 
-    // T2 — проекция обязана работать и на медленных течениях (H1)
+    // T2 — проекция обязана работать на медленных течениях (H1)
     static void T2()
     {
-        var s = New(3, 1, 0);
-        s.U[Ui(s, 1, 0)] = 0.001f; s.U[Ui(s, 2, 0)] = 0.001f;
-        double scale = s.Rho[1] * 0.001 * s.Dx;
-        s.DoProject = true;
-        s.Step(1e-3);
-        Check("T2 проекция на медленном течении u=1 мм/с",
-            "массовый баланс обеспечивается: итераций >= 1 и остаток <= 0.1% потока грани",
-            s.PressureIterations >= 1 && s.MaxDivergence <= 1e-3 * scale,
-            $"поток грани={N(scale)}, MaxDivergence={N(s.MaxDivergence)}, итераций={s.PressureIterations}, доля небаланса={N(s.MaxDivergence / scale)}");
+        string rep = ""; bool lawHolds = true;
+        var cases = new (int Cell, double U, string Tag, bool IsControl)[]
+            { (4, 1e-4, "A cell4 u=0.1мм/с", false), (4, 0.05, "B cell4 u=5см/с КОНТРОЛЬ", true),
+              (10, 1e-4, "C cell10 u=0.1мм/с", false) };
+        foreach (var c in cases)
+        {
+            var s = New(5, 3, c.Cell, 1);
+            s.U[Ui(s, 2, 1)] = (float)c.U; s.U[Ui(s, 3, 1)] = (float)c.U;
+            double scale = s.Rho[Ci(s, 2, 1)] * c.U * s.Dx;
+            s.DoProject = true;
+            s.Step(0.002);
+            bool ok = s.PressureIterations >= 1 && s.MaxDivergence <= 1e-3 * scale;
+            if (!c.IsControl && !ok) lawHolds = false;
+            rep += $"\n          {c.Tag}: поток={N(scale)}, MaxDiv={N(s.MaxDivergence)}, итераций={s.PressureIterations}, доля={N(s.MaxDivergence / scale)}, {(ok ? "OK" : "ОТКАЗ")}";
+        }
+        Check("T2 проекция на медленном течении",
+            "массовый баланс при любой скорости: итераций >= 1 и остаток <= 0.1% потока грани",
+            lawHolds, rep);
     }
 
-    // T3 — ламинарный закон Дарси в щели высотой 1 ячейка: стенок две (H-трение)
+    // T3 — ламинарный закон Дарси в щели высотой 1 ячейка: стенок ДВЕ
     static void T3()
     {
-        var s = New(6, 3, 1);
-        for (int i = 1; i <= 5; i++) s.U[Ui(s, i, 1)] = 1.0f;
+        var s = New(8, 3, 4, 1);
+        for (int i = 2; i <= 6; i++) s.U[Ui(s, i, 1)] = 0.2f;
         s.DoProject = false;
-        int k = Ci(s, 3, 1);
-        double rho = s.Rho[k], dh = s.HydraulicD[k];
-        double mu = MixtureProps.Viscosity(Y(s, k), Components.Atmosphere + s.P[k], s.T[k]);
-        double u0 = 1.0, dt = 0.01;
+        int k = Ci(s, 4, 1);
+        double rho = s.Rho[k], dh = s.HydraulicD[k], mu = Mu(s, k);
+        double u0 = 0.2, dt = 0.01;
         s.Step(dt);
-        double u1 = s.U[Ui(s, 3, 1)];
+        double u1 = s.U[Ui(s, 4, 1)];
         double kMeas = (u0 / u1 - 1.0) / dt;
         double k1 = 8.0 * mu / (rho * dh * s.Dx);
         double wallsEff = kMeas / k1;
         Check("T3 трение в щели высотой 1 ячейка",
-            "ламинар: dragK = walls*8*mu/(rho*dh*Dx), физических стенок 2 ⇒ walls_eff = 2",
+            "ламинар: dragK = walls*8*mu/(rho*dh*Dx); стенок 2 ⇒ walls_eff = 2",
             Math.Abs(wallsEff - 2.0) <= 0.05,
-            $"dh={N(dh)}, Re={N(u0 * rho * dh / mu)}, dragK замер={N(kMeas)}, на 1 стенку={N(k1)}, walls_eff={N(wallsEff)}, u: {N(u0)} -> {N(u1)}");
+            $"Dx={N(s.Dx)}, dh={N(dh)}, Re={N(u0 * rho * dh / mu)}, dragK={N(kMeas)}, на 1 стенку={N(k1)}, walls_eff={N(wallsEff)}, u: {N(u0)} -> {N(u1)}");
     }
 
-    // T4 — поперечный сдвиг и аналогия Рейнольдса: nu_t>0 и Le -> Pr/Sc (H2+H3+H8)
+    // T4 — поперечный сдвиг и аналогия Рейнольдса: nu_t>0 и Le = D/a -> Pr/Sc = 1
     static void T4()
     {
-        var s = New(8, 5, 1, 2, 3);
+        var s = New(10, 7, 4, 2, 3, 4);
         double[] prof = { 0.2, 0.6, 1.0 };
-        for (int j = 1; j <= 3; j++)
-            for (int i = 1; i <= 7; i++) s.U[Ui(s, i, j)] = (float)prof[j - 1];
+        for (int j = 2; j <= 4; j++)
+            for (int i = 2; i <= 8; i++) s.U[Ui(s, i, j)] = (float)prof[j - 2];
         s.DoProject = false;
         s.Step(1e-4);
-        int k = Ci(s, 4, 2), f = Ui(s, 4, 2);
-        double rho = s.Rho[k], cp = MixtureProps.Cp(Y(s, k));
-        double mu = MixtureProps.Viscosity(Y(s, k), Components.Atmosphere + s.P[k], s.T[k]);
-        double nuM = mu / rho;
+        int k = Ci(s, 5, 3), f = Ui(s, 5, 3);
+        double rho = s.Rho[k], cp = MixtureProps.Cp(Y(s, k)), nuM = Mu(s, k) / rho;
         var UNu = (float[])Fld(s, "UNu")!;
         double nuFace = UNu[f], nuT = nuFace - nuM;
         double shearTrue = (prof[2] - prof[0]) / (2 * s.Dx);
@@ -121,23 +141,23 @@ public static class Audit
         double lm = Math.Min(0.41 * dist, 0.5 * s.HydraulicD[k]);
         double nuTshould = lm * lm * Math.Min(shearTrue, 500);
         double nuf = nuFace;
-        double D = rho * nuf / FluidSolver.ScTurbulent;
-        double kF = (double)Call(s, "kFace", k, Ci(s, 5, 2))!;
+        double D = nuf / FluidSolver.ScTurbulent;
+        double kF = (double)Call(s, "kFace", k, Ci(s, 6, 3), nuf)!;
         double a = kF / (rho * cp);
         Check("T4 турбулентный перенос в развитом канале",
-            "поперечный сдвиг du/dy != 0 ⇒ nu_t > 0; при nu_t >> nu_m Le = D/a -> Pr/Sc = 1",
+            "поперечный du/dy != 0 ⇒ nu_t > 0; при nu_t >> nu_m Le = D/a -> Pr/Sc = 1",
             nuT > 1e-6 && Math.Abs(D / a - FluidSolver.PrTurbulent / FluidSolver.ScTurbulent) < 0.1,
-            $"профиль U по строкам 0.2/0.6/1.0; сдвиг поперечный={N(shearTrue)} 1/с; lm={N(lm)}; nu_m={N(nuM)}; UNu={N(nuFace)}; nu_t={N(nuT)} (ожидается ≈{N(nuTshould)}); kFace={N(kF)}; D={N(D)}; a={N(a)}; Le={N(D / a)}");
+            $"сдвиг поперечный={N(shearTrue)} 1/с; DistWall={s.DistWall[k]}, Dh={N(s.HydraulicD[k])}, lm={N(lm)}; nu_m={N(nuM)}; UNu={N(nuFace)}; nu_t={N(nuT)} (ожидается {N(nuTshould)}); kFace={N(kF)}; D={N(D)}; a={N(a)}; Le={N(D / a)}");
     }
 
-    // T5 — первый закон термодинамики: обрезка энтальпии не должна создавать энергию (H4)
+    // T5 — первый закон термодинамики при отрицательной температуре (H4)
     static void T5()
     {
-        var s = New(3, 3, 1);
-        int wall = Ci(s, 1, 0);
+        var s = New(5, 5, 4, 2);
+        int wall = Ci(s, 2, 1);
         s.WallH[wall] = 10.0; s.WallT[wall] = -20.0;
         s.RefreshMasks();
-        int k = Ci(s, 1, 1);
+        int k = Ci(s, 2, 2);
         double rho = s.Rho[k], cp = MixtureProps.Cp(Y(s, k));
         var Enth = (float[])Fld(s, "Enth")!;
         double e0 = rho * cp * (-10.0);
@@ -148,33 +168,71 @@ public static class Audit
         double dq = -10.0 * (-10.0 - (-20.0)) / s.Dx;
         double expect = e0 + dt * dq;
         Check("T5 энергия при отрицательной температуре",
-            "первый закон: ΔEnth = dt*dq; охлаждение не может превращаться в нагрев",
+            "первый закон: ΔEnth = dt*dq; охлаждение не превращается в нагрев",
             Math.Abs(e1 - expect) <= 1e-3 * Math.Abs(e0),
-            $"T=-10 C, стенка -20 C, h=10 Вт/(м2·К); dq={N(dq)} Вт/м3; Enth: {N(e0)} -> {N(e1)}; должно быть {N(expect)}; создано энергии {N(e1 - expect)} Дж/м3");
+            $"T=-10C, стенка -20C, h=10, Dx={N(s.Dx)}; dq={N(dq)} Вт/м3; Enth: {N(e0)} -> {N(e1)}; должно {N(expect)}; создано {N(e1 - expect)} Дж/м3; WallHeatWatts={N(s.WallHeatWatts)}");
     }
 
     // T6 — честность физического времени при фактических параметрах вызова из UI (H7)
     static void T6()
     {
-        var s = New(8, 3, 1);
-        for (int i = 1; i <= 7; i++) s.U[Ui(s, i, 1)] = 30f;
+        var s = New(10, 7, 4, 2, 3, 4);
+        for (int i = 2; i <= 8; i++) s.U[Ui(s, i, 3)] = 50f;
         s.DoProject = false;
-        double dt = 0.004 * 3.1623, t0 = s.SimTime;
+        double dt = 0.004 * Math.Pow(10, 0.5), t0 = s.SimTime;
         s.StepAdaptive(dt, 24);
         double adv = s.SimTime - t0;
         Check("T6 честность физического времени",
             "пройти запрошенный интервал целиком либо явно доложить дефицит вызывающему",
             Math.Abs(adv - dt) <= 1e-6,
-            $"запрошено {N(dt)} с (DT=0.004 × timeScale 3.16, maxSubsteps=24); пройдено {N(adv)} с; потеряно {N(100 * (1 - adv / dt))}%; MaxSpeed={N(s.MaxSpeed)} м/с");
+            $"Dx={N(s.Dx)}; запрошено {N(dt)} с (DT=0.004 × 3.16, maxSubsteps=24); пройдено {N(adv)} с; потеряно {N(100 * (1 - adv / dt))}%; MaxSpeed={N(s.MaxSpeed)}");
+    }
+
+    // T7 — принцип максимума пассивной температуры и знак теплообмена (интегрально)
+    static void T7()
+    {
+        string rep = ""; bool lawHolds = true;
+        foreach (var tw in new[] { 200.0, -20.0 })
+        {
+            var s = New(10, 7, 4, 2, 3, 4);
+            for (int i = 1; i <= 8; i++) { s.WallH[Ci(s, i, 1)] = 50.0; s.WallT[Ci(s, i, 1)] = tw; }
+            s.RefreshMasks();
+            for (int j = 2; j <= 4; j++)
+                for (int i = 2; i <= 8; i++) s.U[Ui(s, i, j)] = 2f;
+            for (int n = 0; n < 1500; n++) s.Step(0.002);
+            double tmin = double.MaxValue, tmax = double.MinValue;
+            for (int k = 0; k < s.W * s.H; k++)
+                if (s.Solid[k] == 0) { tmin = Math.Min(tmin, s.T[k]); tmax = Math.Max(tmax, s.T[k]); }
+            double srcHi = Math.Max(20.0, tw), srcLo = Math.Min(20.0, tw);
+            bool maxPrinciple = tmax <= srcHi + 0.05 && tmin >= srcLo - 0.05;
+            bool exchange = tw > 20 ? tmax > 60.0 : tmin < 5.0;
+            if (!maxPrinciple || !exchange) lawHolds = false;
+            rep += $"\n          стенка {N(tw)}C, 3.0 с: T={N(tmin)}…{N(tmax)}C; источники {N(srcLo)}…{N(srcHi)}C; принцип максимума {(maxPrinciple ? "выполнен" : "НАРУШЕН")}; теплообмен {(exchange ? "есть" : "НЕТ")}; T<0 достигнуто {(tmin < 0 ? "да" : "нет")}; MaxSpeed={N(s.MaxSpeed)}, MaxMach={N(s.MaxMach)}";
+        }
+        Check("T7 принцип максимума и знак теплообмена",
+            "пассивная T не выходит за [min(20,Twall); max(20,Twall)]; горячая стенка греет, холодная охлаждает",
+            lawHolds, rep);
+    }
+
+    // T8 — учёт портов на границе домена (H11): без выхода за массив и переноса строки
+    static void T8()
+    {
+        var s = NewAllOpen(3, 1, 4);
+        Call(s, "ComputeDiagnostics");
+        Check("T8 учёт портов на границе домена (H11)",
+            "диагностика не выходит за массив и не переносит строку: без портов MassIn=MassOut=0",
+            s.MassIn == 0 && s.MassOut == 0,
+            $"Interior-ячейка на границе домена; MassIn={N(s.MassIn)}, MassOut={N(s.MassOut)}, MaxDiv={N(s.MaxDivergence)}");
     }
 
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 2 · базовые замеры ДО правок ядра");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 4 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
-            { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6) };
+            { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4),
+              ("T5", T5), ("T6", T6), ("T7", T7), ("T8", T8) };
         foreach (var t in tests)
         {
             try { t.Run(); }

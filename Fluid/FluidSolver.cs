@@ -648,15 +648,15 @@ public class FluidSolver
                 if (VType[Vi(i, j + 1)] != 0) net += VRho[Vi(i, j + 1)] * V[Vi(i, j + 1)] * h;
                 if (VType[Vi(i, j)] != 0) net -= VRho[Vi(i, j)] * V[Vi(i, j)] * h;
                 maxDiv = Math.Max(maxDiv, Math.Abs(net));
-                // учёт потоков через порты
-                int p;
-                if ((p = PortZone[Ci(i + 1, j)]) >= 0 && UType[Ui(i + 1, j)] != 0)
+                // учёт потоков через порты (H11: сосед только внутри домена — иначе Ci(i±1,j)
+                // переносит строку, а на границе даёт выход за массив)
+                if (i + 1 < W && PortZone[Ci(i + 1, j)] >= 0 && UType[Ui(i + 1, j)] != 0)
                 { double f = URho[Ui(i + 1, j)] * U[Ui(i + 1, j)] * h; if (f > 0) massOut += f; else massIn -= f; }
-                if ((p = PortZone[Ci(i - 1, j)]) >= 0 && UType[Ui(i, j)] != 0)
+                if (i > 0 && PortZone[Ci(i - 1, j)] >= 0 && UType[Ui(i, j)] != 0)
                 { double f = -URho[Ui(i, j)] * U[Ui(i, j)] * h; if (f > 0) massOut += f; else massIn -= f; }
-                if ((p = PortZone[Ci(i, j + 1)]) >= 0 && VType[Vi(i, j + 1)] != 0)
+                if (j + 1 < H && PortZone[Ci(i, j + 1)] >= 0 && VType[Vi(i, j + 1)] != 0)
                 { double f = VRho[Vi(i, j + 1)] * V[Vi(i, j + 1)] * h; if (f > 0) massOut += f; else massIn -= f; }
-                if ((p = PortZone[Ci(i, j - 1)]) >= 0 && VType[Vi(i, j)] != 0)
+                if (j > 0 && PortZone[Ci(i, j - 1)] >= 0 && VType[Vi(i, j)] != 0)
                 { double f = -VRho[Vi(i, j)] * V[Vi(i, j)] * h; if (f > 0) massOut += f; else massIn -= f; }
             }
         MaxDivergence = maxDiv;
