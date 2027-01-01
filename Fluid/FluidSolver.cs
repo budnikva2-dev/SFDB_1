@@ -29,6 +29,7 @@ public class FluidSolver
     public int[] PortZone = Array.Empty<int>();     // >=0 — ячейка-порт с фиксированным давлением зоны
     public int[] DistWall = Array.Empty<int>();     // расстояние до ближайшей стенки в ячейках
     public double[] HydraulicD = Array.Empty<double>(); // гидравлический диаметр канала в ячейке [м]
+    double[] Lm2 = Array.Empty<double>();   // квадрат длины смешения по ячейкам (константа сетки)
 
     // Граничные скорости (MAC): U[(W+1)*H] — нормаль по X, V[W*(H+1)] — по Y
     public float[] U = Array.Empty<float>(), V = Array.Empty<float>();
@@ -76,6 +77,28 @@ public class FluidSolver
     public int TempViolations;        // ячеек вне [tClampLo;tClampHi] за последний DeriveFields
     public double TempMaxExcess;      // максимальное превышение границы [K]
     public int TempGuardCount;        // неконечная T заменена фоном (страховка, не физика)
+
+    // ---- Профиль этапов шага (круг 9). Включается только на время замеров. ----
+    public static bool Profiling;
+    public static readonly long[] StageTicks = new long[9];
+    public static readonly long[] StageCalls = new long[9];
+    public static long CntFaceVisc, CntSound, CntTemp, CntPcgIter, CntSubstep, CntApplyA;
+    public static readonly string[] StageNames =
+        { "DeriveFields", "ViscosityDrag", "Buoyancy", "Project", "PortOutflow",
+          "Transport", "WallHeat", "Particles", "Step_TOTAL" };
+    public static void ProfReset()
+    {
+        Array.Clear(StageTicks, 0, StageTicks.Length);
+        Array.Clear(StageCalls, 0, StageCalls.Length);
+        CntFaceVisc = CntSound = CntTemp = CntPcgIter = CntSubstep = CntApplyA = 0;
+    }
+    static long ProfT0() => Profiling ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+    static void ProfT1(int stage, long t0)
+    {
+        if (!Profiling) return;
+        StageTicks[stage] += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+        StageCalls[stage]++;
+    }
     public int IterOverride = 0, MaxPressureIter = 160;
     public bool DoProject = true;
 
@@ -147,6 +170,7 @@ public class FluidSolver
     {
         DistWall = new int[W * H];
         HydraulicD = new double[W * H];
+        Lm2 = new double[W * H];
         for (int j = 0; j < H; j++)
             for (int i = 0; i < W; i++)
             {
@@ -168,6 +192,7 @@ public class FluidSolver
                 while (Open(i, j + uy) && uy < H) uy++;
                 double lenX = (lx + rx - 1) * Dx, lenY = (dy + uy - 1) * Dx;
                 HydraulicD[k] = Math.Max(Dx, 2 * lenX * lenY / Math.Max(1e-6, lenX + lenY));
+                { double distC = Math.Max(1, DistWall[k]) * Dx; double lmC = Math.Min(0.41 * distC, 0.5 * HydraulicD[k]); Lm2[k] = lmC * lmC; }
             }
 
         // типы граней и давление портов
@@ -303,9 +328,11 @@ public class FluidSolver
         if (dt <= 0) return;
         dt = Math.Min(dt, 0.1);
         SimTime += dt;
+        CntSubstep++;
+        long pfAll = ProfT0();
 
         // 0) производные поля по парциальным плотностям
-        DeriveFields();
+        long pf0 = ProfT0(); DeriveFields(); ProfT1(0, pf0);
 
         // 1) полулагранжева адвекция граничных скоростей + вязкость + трение + плавучесть
         Array.Copy(U, U0, U.Length); Array.Copy(V, V0, V.Length);
@@ -328,25 +355,28 @@ public class FluidSolver
                 double u = SampleU(U0, x, y), v = V0[k];
                 V[k] = (float)SampleV(V0, x - u * dt, y - v * dt);
             }
-        ApplyViscosityAndWallDrag(dt);
-        ApplyBuoyancy(dt);
+        long pf1 = ProfT0(); ApplyViscosityAndWallDrag(dt); ProfT1(1, pf1);
+        long pf2 = ProfT0(); ApplyBuoyancy(dt); ProfT1(2, pf2);
 
         // 2) проекция давления (согласованный массовый баланс)
+        long pf3 = ProfT0();
         if (DoProject) Project(dt);
         else ComputeDiagnostics();
+        ProfT1(3, pf3);
 
         // 2b) границы портов по направлению потока: втекание — состояние порта (T, состав),
         //     вытекание — нулевой градиент (иначе порт-сток навязывал бы свою температуру)
-        ApplyPortOutflow();
+        long pf4 = ProfT0(); ApplyPortOutflow(); ProfT1(4, pf4);
 
         // 3) консервативный перенос компонентов и энтальпии
-        TransportScalars(dt, invDx);
+        long pf5 = ProfT0(); TransportScalars(dt, invDx); ProfT1(5, pf5);
 
         // 4) теплопотери через стенки
-        ApplyWallHeat(dt);
+        long pf6 = ProfT0(); ApplyWallHeat(dt); ProfT1(6, pf6);
 
         // 5) частицы механических примесей, связанные с ppm
-        TransportParticles(dt);
+        long pf7 = ProfT0(); TransportParticles(dt); ProfT1(7, pf7);
+        ProfT1(8, pfAll);
     }
 
     void DeriveFields()
@@ -382,7 +412,7 @@ public class FluidSolver
             CU[k] = (float)(0.5 * (U[Ui(ci, cj)] + U[Ui(ci + 1, cj)]));
             CV[k] = (float)(0.5 * (V[Vi(ci, cj)] + V[Vi(ci, cj + 1)]));
             // термодинамика: скорость звука по EOS (правило Вуда) и число Маха
-            double cLoc = Thermo.SoundSpeed(y, Components.Atmosphere + P[k], T[k]);
+            CntSound++; double cLoc = Thermo.SoundSpeed(y, Components.Atmosphere + P[k], T[k]);
             C[k] = (float)cLoc;
             Ma[k] = (float)(Math.Sqrt((double)CU[k] * CU[k] + CV[k] * CV[k]) / Math.Max(1.0, cLoc));
         }
@@ -397,21 +427,42 @@ public class FluidSolver
 
     double FaceViscosity(int kCell, double shear)
     {
+        CntFaceVisc++;
         for (int c = 0; c < Components.Count; c++) yBuf[c] = F[c][kCell];
         double mu = MixtureProps.Viscosity(yBuf, P[kCell] + Components.Atmosphere, T[kCell]);
         double nu = mu / Math.Max(1e-4, Rho[kCell]);
-        double dist = Math.Max(1, DistWall[kCell]) * Dx;
-        double lm = Math.Min(0.41 * dist, 0.5 * HydraulicD[kCell]);
-        return Math.Min(0.05, nu + lm * lm * Math.Min(shear, 500));
+        double lm2 = Lm2.Length == W * H ? Lm2[kCell] : Sq(Math.Min(0.41 * Math.Max(1, DistWall[kCell]) * Dx, 0.5 * HydraulicD[kCell]));
+        return Math.Min(0.05, nu + lm2 * Math.Min(shear, 500));
+    }
+    static double Sq(double v) => v * v;
+    /// <summary>Та же вязкость, но молекулярная часть посчитана один раз на ячейку при входе
+    /// в метод: внутри метода состав/давление/температура/плотность не меняются.</summary>
+    double FaceViscosityCached(int kCell, double shear, double[] nuMol)
+    {
+        CntFaceVisc++;
+        return Math.Min(0.05, nuMol[kCell] + Lm2[kCell] * Math.Min(shear, 500));
+    }
+    /// <summary>Молекулярная кинематическая вязкость по ячейкам на время одного метода.</summary>
+    double[] BuildNuMol()
+    {
+        var arr = new double[W * H];
+        for (int k = 0; k < W * H; k++)
+        {
+            if (Solid[k] != 0) continue;
+            for (int c = 0; c < Components.Count; c++) yBuf[c] = F[c][k];
+            arr[k] = MixtureProps.Viscosity(yBuf, P[k] + Components.Atmosphere, T[k]) / Math.Max(1e-4, Rho[k]);
+        }
+        return arr;
     }
 
     void ApplyViscosityAndWallDrag(double dt)
     {
         double h2 = Dx * Dx;
+        var nuMol = BuildNuMol();   // один раз на метод: внутри меняются только U/V
         // явная диффузия с ограничением устойчивости по подшагам
         double maxNu = 1e-5;
         for (int k = 0; k < W * H; k++)
-            if (Solid[k] == 0) maxNu = Math.Max(maxNu, FaceViscosity(k, 50));
+            if (Solid[k] == 0) maxNu = Math.Max(maxNu, FaceViscosityCached(k, 50, nuMol));
         double dtSafe = Math.Min(dt, 0.22 * h2 / maxNu);
         int sub = Math.Max(1, (int)Math.Ceiling(dt / dtSafe));
         double ds = dt / sub;
@@ -431,7 +482,7 @@ public class FluidSolver
                     double shY = (j > 0 && UType[Ui(i, j - 1)] != 0 && j < H - 1 && UType[Ui(i, j + 1)] != 0)
                         ? (U0[Ui(i, j - 1)] - U0[Ui(i, j + 1)]) / (2 * Dx)
                         : U0[k] / (0.5 * Dx);
-                    double nu = FaceViscosity(cRef, Math.Abs(shY));
+                    double nu = FaceViscosityCached(cRef, Math.Abs(shY), nuMol);
                     UNu[k] = (float)nu;
                     double lap = 0;
                     if (i > 0 && UType[Ui(i - 1, j)] != 0) lap += nu * (U0[Ui(i - 1, j)] - U0[k]) / h2;
@@ -467,7 +518,7 @@ public class FluidSolver
                     double shX = (i > 0 && VType[Vi(i - 1, j)] != 0 && i < W - 1 && VType[Vi(i + 1, j)] != 0)
                         ? (V0[Vi(i - 1, j)] - V0[Vi(i + 1, j)]) / (2 * Dx)
                         : V0[k] / (0.5 * Dx);
-                    double nu = FaceViscosity(cRef, Math.Abs(shX));
+                    double nu = FaceViscosityCached(cRef, Math.Abs(shX), nuMol);
                     VNu[k] = (float)nu;
                     double lap = 0;
                     if (i > 0 && VType[Vi(i - 1, j)] != 0) lap += nu * (V0[Vi(i - 1, j)] - V0[k]) / h2;
@@ -572,6 +623,7 @@ public class FluidSolver
 
         void ApplyA(float[] x, float[] ax)
         {
+            CntApplyA++;
             for (int j = 0; j < H; j++)
                 for (int i = 0; i < W; i++)
                 {
@@ -629,7 +681,7 @@ public class FluidSolver
             rz = rzNew;
             iters = it + 1;
         }
-        PressureIterations = iters;
+        PressureIterations = iters; CntPcgIter += iters;
         // физический предел: абсолютное давление не может быть ниже ~1 кПа; сверху — предел шкалы ати
         double pFloor = -Components.Atmosphere + 1000.0;
         double pCeil = Components.AtiToKPa(500) * 1000.0 * 1.05;
@@ -886,7 +938,7 @@ public class FluidSolver
     double EnthOf(double[] y, double rho, double tC) => rho * Thermo.Enthalpy(y, tC);
     /// <summary>Обратная связь: T по объёмной энтальпии, тёплый старт от текущей T ячейки.</summary>
     double TempOf(double[] y, double enth, double rho, double tGuess)
-        => Thermo.Temperature(y, enth / Math.Max(0.05, rho), tGuess, 8);
+        { CntTemp++; return Thermo.Temperature(y, enth / Math.Max(0.05, rho), tGuess, 8); }
 
     double kFace(int kA, int kB, double nuFace)
     {

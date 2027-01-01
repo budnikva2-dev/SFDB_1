@@ -217,6 +217,7 @@ public static class Thermo
     {
         double tK = Math.Max(100.0, tC + Components.Kelvin0);
         double T0 = 293.15;
+        double suthT = Math.Pow(tK / T0, 1.5);   // одинаков для всех газов: считаем один раз
         double num = 0, den = 0;
         for (int i = 0; i < Components.Count; i++)
         {
@@ -227,7 +228,7 @@ public static class Thermo
             if (c.Phase == ComponentPhase.Gas)
             {
                 rho = pAbs / (Components.RUniversal / c.MolarMass * tK);
-                mu = c.Mu * Math.Pow(tK / T0, 1.5) * (T0 + Sue[i]) / (tK + Sue[i]);
+                mu = c.Mu * suthT * (T0 + Sue[i]) / (tK + Sue[i]);
             }
             else
             {

@@ -392,10 +392,62 @@ public static class Audit
             ok, $"худшая ошибка {N(worst)} K, макс.нарушений {maxViol};{rep}");
     }
 
+    static FluidSolver BenchGrid(int w, int h, int cell, int j0, int j1)
+    {
+        var s = new FluidSolver(cell, 0, 0, w, h);
+        s.Solid = new byte[w * h];
+        for (int j = 0; j < h; j++)
+            for (int i = 0; i < w; i++)
+            {
+                bool ring = i == 0 || i == w - 1 || j == 0 || j == h - 1;
+                s.Solid[j * w + i] = (byte)(!ring && j >= j0 && j <= j1 ? 0 : 1);
+            }
+        s.Initialize();
+        for (int i = 1; i < w - 1; i++) { s.WallH[(j0 - 1) * w + i] = 50.0; s.WallT[(j0 - 1) * w + i] = 200.0; }
+        s.RefreshMasks();
+        for (int j = j0; j <= j1; j++)
+            for (int i = 2; i <= w - 2; i++) s.U[j * (w + 1) + i] = 2f;
+        return s;
+    }
+
+    /// <summary>Профиль этапов шага на двух сетках. Ничего не проверяет, только измеряет.</summary>
+    public static string RunBench()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("SFDB_1 · ПРОФИЛЬ ЭТАПОВ ШАГА · круг 9 · cell=4 (Dx=0.04 м)");
+        var cases = new (int W, int H, int J0, int J1, string Tag)[]
+            { (64, 32, 8, 23, "малая 64x32"), (160, 80, 20, 59, "большая 160x80") };
+        foreach (var c in cases)
+        {
+            var s = BenchGrid(c.W, c.H, 4, c.J0, c.J1);
+            int open = 0; for (int k = 0; k < s.W * s.H; k++) if (s.Solid[k] == 0) open++;
+            for (int n = 0; n < 20; n++) s.Step(0.002);      // прогрев, не измеряется
+            FluidSolver.Profiling = true; FluidSolver.ProfReset();
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            for (int n = 0; n < 200; n++) s.Step(0.002);
+            sw.Stop(); FluidSolver.Profiling = false;
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            double totalMs = 1000.0 * FluidSolver.StageTicks[8] / freq;
+            sb.AppendLine($"{c.Tag}: открытых ячеек {open}, 200 шагов по 0.002 с, wall {sw.Elapsed.TotalMilliseconds:F1} мс, по счётчикам {totalMs:F1} мс ({totalMs / 200:F3} мс/шаг)");
+            sb.AppendLine("  этап            мс всего   мс/шаг   доля%   вызовов");
+            for (int st = 0; st < 8; st++)
+            {
+                double ms = 1000.0 * FluidSolver.StageTicks[st] / freq;
+                sb.AppendLine($"  {FluidSolver.StageNames[st],-14} {ms,9:F1} {ms / 200,8:F4} {100 * ms / Math.Max(1e-9, totalMs),7:F1} {FluidSolver.StageCalls[st],9}");
+            }
+            double sum = 0; for (int st = 0; st < 8; st++) sum += 1000.0 * FluidSolver.StageTicks[st] / freq;
+            sb.AppendLine($"  неучтённое (адвекция+копии) {totalMs - sum:F1} мс ({100 * (totalMs - sum) / Math.Max(1e-9, totalMs):F1}%)");
+            sb.AppendLine($"  счётчики за 200 шагов: FaceViscosity {FluidSolver.CntFaceVisc}, SoundSpeed {FluidSolver.CntSound}, TempOf {FluidSolver.CntTemp}, PCG-итераций {FluidSolver.CntPcgIter}, ApplyA {FluidSolver.CntApplyA}, подшагов {FluidSolver.CntSubstep}");
+            sb.AppendLine($"  на шаг: FaceViscosity {FluidSolver.CntFaceVisc / 200.0:F1} (={FluidSolver.CntFaceVisc / 200.0 / open:F2} на ячейку), SoundSpeed {FluidSolver.CntSound / 200.0:F1}, PCG-итераций {FluidSolver.CntPcgIter / 200.0:F2}");
+            sb.AppendLine($"  состояние: MaxSpeed {s.MaxSpeed:F3}, MaxMach {s.MaxMach:F3}, T {s.T.Min():F1}…{s.T.Max():F1}");
+        }
+        return sb.ToString();
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 7 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 9 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),

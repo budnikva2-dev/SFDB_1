@@ -8,6 +8,17 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         // Диагностический режим: SFDB_1.exe --audit [путь] — прогон инвариантов без окна.
+        if (e.Args.Length > 0 && e.Args[0] == "--bench")
+        {
+            string benchPath = e.Args.Length > 1 ? e.Args[1]
+                : Path.Combine(AppContext.BaseDirectory, "bench_report.txt");
+            string benchText;
+            try { benchText = SFDB_1.Fluid.Audit.RunBench(); }
+            catch (Exception ex) { benchText = "BENCH FAILED: " + ex; }
+            try { File.WriteAllText(benchPath, benchText); } catch { }
+            Environment.Exit(0);
+            return;
+        }
         if (e.Args.Length > 0 && e.Args[0] == "--audit")
         {
             string outPath = e.Args.Length > 1 ? e.Args[1]
