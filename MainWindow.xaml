@@ -1,0 +1,351 @@
+<Window x:Class="SFDB_1.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="SFDB_1 — конструктор 2D-течений" Height="820" Width="1420"
+        Background="#15171E" FontFamily="Segoe UI">
+    <Window.Resources>
+        <Style x:Key="Chip" TargetType="ToggleButton">
+            <Setter Property="Background" Value="#262B38"/>
+            <Setter Property="Foreground" Value="#E8EAF2"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="16"
+                                Padding="16,8" BorderBrush="#3A4152" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#5B6B8C"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="#3E6FD9"/>
+                                <Setter TargetName="bd" Property="BorderBrush" Value="#6C9BFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ChipBtn" TargetType="Button">
+            <Setter Property="Background" Value="#262B38"/>
+            <Setter Property="Foreground" Value="#E8EAF2"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="16"
+                                Padding="16,8" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PanelLab" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#6C9BFF"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Margin" Value="2,14,0,6"/>
+        </Style>
+        <!-- тёмный комбобокс: белый попап дефолтного шаблона делал шрифт нечитаемым -->
+    <Style TargetType="ComboBox">
+        <Setter Property="Foreground" Value="#E8EAF2"/>
+        <Setter Property="Background" Value="#262B38"/>
+        <Setter Property="BorderBrush" Value="#3A4152"/>
+        <Setter Property="Padding" Value="8,4"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBox">
+                    <Grid>
+                        <ToggleButton Focusable="False" ClickMode="Press"
+                                      IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                            BorderThickness="1" CornerRadius="4">
+                                        <Path Data="M0,0 L4,4 8,0" Stroke="#8A93A6" StrokeThickness="1.5"
+                                              HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    </Border>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"
+                                          Content="{TemplateBinding SelectionBoxItem}"
+                                          ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+                        <Popup IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True"
+                               Focusable="False" PopupAnimation="Fade">
+                            <Border Background="#1B202B" BorderBrush="#3A4152" BorderThickness="1" CornerRadius="4"
+                                    MinWidth="{TemplateBinding ActualWidth}" Margin="0,2,0,0">
+                                <ScrollViewer MaxHeight="230" VerticalScrollBarVisibility="Auto">
+                                    <ItemsPresenter/>
+                                </ScrollViewer>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="ComboBoxItem">
+        <Setter Property="Foreground" Value="#E8EAF2"/>
+        <Setter Property="Padding" Value="8,4"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ComboBoxItem">
+                    <Border x:Name="Bd" Background="Transparent" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#2A3348"/>
+                        </Trigger>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#26314A"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <!-- Тёмный стиль ПКМ-меню: без него MenuItem берёт системный белый шаблон (белый текст на белом) -->
+    <Style x:Key="DarkMenuItem" TargetType="MenuItem">
+        <Setter Property="Foreground" Value="#E8EAF2"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="Padding" Value="10,5"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                    <Border x:Name="Bd" Background="#1B1F2A" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsHighlighted" Value="True">
+                            <Setter TargetName="Bd" Property="Background" Value="#2A3348"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="#A8B0C2"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="DarkContextMenu" TargetType="ContextMenu">
+        <Setter Property="Background" Value="#1B1F2A"/>
+        <Setter Property="BorderBrush" Value="#2A3348"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Foreground" Value="#E8EAF2"/>
+        <Setter Property="HasDropShadow" Value="False"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ContextMenu">
+                    <Border Background="#1B1F2A" BorderBrush="#2A3348" BorderThickness="1" Padding="0,4">
+                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="34"/>
+        </Grid.RowDefinitions>
+
+        <!-- Верхний бар: чипы стандартного приложения -->
+        <Border Grid.Row="0" Background="#1B1F2A" BorderBrush="#2A3040" BorderThickness="0,0,0,1">
+            <Grid>
+                <StackPanel Orientation="Horizontal" Margin="10,8">
+                    <TextBlock Text="SFDB_1" Foreground="#6C9BFF" FontWeight="Bold" FontSize="14"
+                               VerticalAlignment="Center" Margin="2,0,16,0"/>
+                    <Button x:Name="OpenBtn" Content="📂 Открыть" Style="{StaticResource ChipBtn}"
+                            Background="#262B38" BorderBrush="#3A4152" Foreground="#E8EAF2" Click="Open_Click"/>
+                    <Button x:Name="SaveBtn" Content="💾 Сохранить" Style="{StaticResource ChipBtn}"
+                            Background="#262B38" BorderBrush="#3A4152" Foreground="#E8EAF2" Click="Save_Click" Margin="8,0,0,0"/>
+                    <Border Width="1" Height="26" Background="#2A3040" Margin="14,0"/>
+                    <Button x:Name="StartBtn" Content="▶ ПУСК" Style="{StaticResource ChipBtn}" Background="#2FA45A"
+                            BorderBrush="#3FCB73" Foreground="White" FontWeight="Bold" Click="StartStop_Click"/>
+                    <Button x:Name="ReportBtn" Content="📄 Отчёт (PDF)" Style="{StaticResource ChipBtn}"
+                            Background="#262B38" BorderBrush="#3A4152" Foreground="#E8EAF2" Click="Report_Click" Margin="8,0,0,0"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="205"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="275"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- ЛЕВО: инструменты рисования -->
+            <Border Grid.Column="0" Background="#191C26" BorderBrush="#2A3040" BorderThickness="0,0,1,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Margin="10,8">
+                        <TextBlock Text="ИНСТРУМЕНТЫ" Style="{StaticResource PanelLab}" Margin="2,4,0,6"/>
+                        <ToggleButton x:Name="ToolLine" Content="✎ Линия" Style="{StaticResource Chip}" IsChecked="True" Click="Tool_Click" HorizontalAlignment="Stretch"/>
+                        <ToggleButton x:Name="ToolPort" Content="⊙ Порт" Style="{StaticResource Chip}" Click="Tool_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
+                        <ToggleButton x:Name="ToolGate" Content="▣ Арматура" Style="{StaticResource Chip}" Click="Tool_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0" ToolTip="Задвижка на стенке: зелёный тумблер — проход, выключен — стенка"/>
+                        <ToggleButton x:Name="ToolEraser" Content="⌫ Ластик" Style="{StaticResource Chip}" Click="Tool_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
+
+                        <TextBlock Text="РЕЖИМЫ" Style="{StaticResource PanelLab}"/>
+                        <ToggleButton x:Name="SnapOn" Content="Привязка" Style="{StaticResource Chip}" IsChecked="True" HorizontalAlignment="Stretch"/>
+                        <ToggleButton x:Name="OrthoOn" Content="Орто" Style="{StaticResource Chip}" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
+                        <ToggleButton x:Name="ParticlesOn" Content="Частицы" Style="{StaticResource Chip}" IsChecked="True" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
+
+                        <TextBlock x:Name="TimeLab" Text="Скорость времени: ×1.00" Foreground="#8A93A6" FontSize="12" Margin="2,12,0,2"/>
+                        <Slider x:Name="TimeScale" Minimum="0" Maximum="100" Value="80" ValueChanged="TimeScale_Changed"/>
+
+                        <TextBlock x:Name="CellSizeLab" Text="Ячейка сетки: 4 px" Foreground="#8A93A6" FontSize="12" Margin="2,12,0,2"/>
+                        <Slider x:Name="CellSize" Minimum="4" Maximum="10" Value="4" IsSnapToTickEnabled="True" TickFrequency="1"/>
+
+                        <TextBlock Text="ДЕЙСТВИЯ" Style="{StaticResource PanelLab}"/>
+                        <Button x:Name="UndoBtn" Content="↩ Отмена" Style="{StaticResource ChipBtn}" Background="#262B38"
+                                BorderBrush="#3A4152" Foreground="#E8EAF2" Click="Undo_Click" HorizontalAlignment="Stretch"/>
+                        <Button x:Name="ClearBtn" Content="Сброс" Style="{StaticResource ChipBtn}" Background="#262B38"
+                                BorderBrush="#3A4152" Foreground="#E8EAF2" Click="Clear_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <!-- ЦЕНТР: поле -->
+            <Canvas x:Name="View" Grid.Column="1" Background="#10131A" ClipToBounds="True" Focusable="True"
+                    MouseLeftButtonDown="Field_LeftDown" MouseMove="Field_MouseMove"
+                    MouseLeftButtonUp="Field_LeftUp"
+                    MouseRightButtonDown="Field_RightDown" MouseWheel="Field_Wheel"
+                    MouseLeave="Field_MouseLeave" PreviewKeyDown="Field_KeyDown">
+                <Canvas x:Name="Scene">
+                    <Canvas.Background>
+                        <DrawingBrush TileMode="Tile" Viewport="0,0,25,25" ViewportUnits="Absolute">
+                            <DrawingBrush.Drawing>
+                                <GeometryDrawing Geometry="M0,0 L25,0 25,25 0,25 Z" Brush="Transparent">
+                                    <GeometryDrawing.Pen><Pen Brush="#1B2130" Thickness="0.5"/></GeometryDrawing.Pen>
+                                </GeometryDrawing>
+                            </DrawingBrush.Drawing>
+                        </DrawingBrush>
+                    </Canvas.Background>
+                </Canvas>
+                <Line x:Name="CrossH" Stroke="#4A5468" StrokeDashArray="3 3" StrokeThickness="0.6" Visibility="Hidden"/>
+                <Line x:Name="CrossV" Stroke="#4A5468" StrokeDashArray="3 3" StrokeThickness="0.6" Visibility="Hidden"/>
+                <Border x:Name="CoordTip" Background="#E8EAF2" CornerRadius="4" Padding="5,2"
+                        Visibility="Hidden" IsHitTestVisible="False">
+                    <TextBlock x:Name="CoordTipText" FontSize="11" Foreground="#15171E"/>
+                </Border>
+            </Canvas>
+
+            <!-- ПРАВО: отображение и графики -->
+            <Border Grid.Column="2" Background="#191C26" BorderBrush="#2A3040" BorderThickness="1,0,0,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="10,8">
+                    <TextBlock Text="ОТОБРАЖЕНИЕ" Style="{StaticResource PanelLab}" Margin="2,4,0,6"/>
+                    <ToggleButton x:Name="ModeSpeed" Content="🌈 Скорость" Style="{StaticResource Chip}" IsChecked="True" Click="Mode_Click" HorizontalAlignment="Stretch"/>
+                    <ToggleButton x:Name="ModePressure" Content="⊞ Давление" Style="{StaticResource Chip}" Click="Mode_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
+                    <ToggleButton x:Name="ModeComp" Content="⚗ Компонент" Style="{StaticResource Chip}" Click="Mode_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
+                    <ToggleButton x:Name="ModeTemp" Content="🌡 Температура" Style="{StaticResource Chip}" Click="Mode_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
+                    <ComboBox x:Name="CompSelBox" Margin="2,6,0,0" FontSize="12" SelectionChanged="CompSel_Changed"
+                              Background="#262B38" BorderBrush="#3A4152" Foreground="#E8EAF2">
+                        <ComboBoxItem Content="Воздух" IsSelected="True"/>
+                        <ComboBoxItem Content="Вода"/>
+                        <ComboBoxItem Content="Метан"/>
+                        <ComboBoxItem Content="Азот"/>
+                        <ComboBoxItem Content="Водород"/>
+                        <ComboBoxItem Content="Дизельное топливо"/>
+                        <ComboBoxItem Content="Мазут"/>
+                        <ComboBoxItem Content="Мехпримеси (ppm)"/>
+                    </ComboBox>
+                    <ToggleButton x:Name="VectorsOn" Content="→ Векторы" Style="{StaticResource Chip}" IsChecked="True" HorizontalAlignment="Stretch" Margin="0,8,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="2,8,0,0">
+                        <TextBlock Text="Масштаб:" Foreground="#8A93A6" FontSize="12" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <Button x:Name="ZoomInBtn" Content="＋" Style="{StaticResource ChipBtn}" Background="#262B38" BorderBrush="#3A4152"
+                                Foreground="#E8EAF2" Padding="12,2" Click="ZoomIn_Click"/>
+                        <Button x:Name="ZoomOutBtn" Content="－" Style="{StaticResource ChipBtn}" Background="#262B38" BorderBrush="#3A4152"
+                                Foreground="#E8EAF2" Padding="12,2" Click="ZoomOut_Click" Margin="6,0,0,0"/>
+                        <Button x:Name="ZoomFitBtn" Content="1:1" Style="{StaticResource ChipBtn}" Background="#262B38" BorderBrush="#3A4152"
+                                Foreground="#E8EAF2" Padding="10,2" Click="ZoomFit_Click" Margin="6,0,0,0"/>
+                    </StackPanel>
+                    <TextBlock x:Name="WallDefaultsLab" Text="Стенки: h = 0,1 Вт/(м²·К), T = 20 °C (ПКМ по стенке — изменить)"
+                               Foreground="#8A93A6" FontSize="11" TextWrapping="Wrap" Margin="2,8,0,0"/>
+
+                    <TextBlock Text="ШЕРОХОВАТОСТЬ СТЕНОК" Style="{StaticResource PanelLab}"/>
+                    <ComboBox x:Name="RoughBox" Margin="2,4,0,0" FontSize="12" SelectionChanged="Rough_Changed"
+                              Background="#10131A" Foreground="#E8EAF2" BorderBrush="#3A4152"/>
+                    <TextBlock x:Name="RoughLab" Text="ε = 0,045 мм (сталь новая)" Foreground="#8A93A6" FontSize="11" Margin="2,4,0,0"/>
+
+                    <TextBlock Text="ПОРТЫ (краевые условия)" Style="{StaticResource PanelLab}"/>
+                    <StackPanel x:Name="PortList"/>
+                    <TextBlock Text="АРМАТУРА" Style="{StaticResource PanelLab}"/>
+                    <StackPanel x:Name="GateList"/>
+
+                    <TextBlock Text="ЦВЕТОВАЯ ШКАЛА" Style="{StaticResource PanelLab}"/>
+                    <Rectangle Height="10" RadiusX="4" RadiusY="4">
+                        <Rectangle.Fill>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                <GradientStop Color="#46BE3C" Offset="0"/>
+                                <GradientStop Color="#C8BE28" Offset="0.5"/>
+                                <GradientStop Color="#F03C32" Offset="1"/>
+                            </LinearGradientBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                    <Grid>
+                        <TextBlock x:Name="LegendMin" Text="min" Foreground="#8A93A6" FontSize="11"/>
+                        <TextBlock x:Name="LegendMax" Text="max" Foreground="#8A93A6" FontSize="11" HorizontalAlignment="Right"/>
+                    </Grid>
+                    <TextBlock x:Name="RhoLab" Text="ρ смеси: —" Foreground="#8A93A6" FontSize="11" Margin="2,4,0,0"/>
+                    <TextBlock Text="ДИАПАЗОН ДАВЛЕНИЯ, ати" Style="{StaticResource PanelLab}"/>
+                    <StackPanel Orientation="Horizontal" Margin="2,0,0,0">
+                        <TextBlock Text="от" Foreground="#8A93A6" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox x:Name="PMinBox" Text="-1" Width="52" Background="#10131A" Foreground="#E8EAF2"
+                                 BorderBrush="#3A4152" TextAlignment="Center" FontSize="12"/>
+                        <TextBlock Text="до" Foreground="#8A93A6" FontSize="12" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                        <TextBox x:Name="PMaxBox" Text="500" Width="52" Background="#10131A" Foreground="#E8EAF2"
+                                 BorderBrush="#3A4152" TextAlignment="Center" FontSize="12"/>
+                    </StackPanel>
+                    <CheckBox x:Name="PScaleAuto" Content="Авто по полю" Foreground="#8A93A6" FontSize="12"
+                              IsChecked="True" Margin="2,6,0,0"/>
+                    <Button x:Name="PScaleFullBtn" Content="Полный −1…500 ати" Style="{StaticResource ChipBtn}"
+                            Background="#262B38" BorderBrush="#3A4152" Foreground="#E8EAF2"
+                            FontSize="11" Padding="10,4" Click="PScaleFull_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
+
+                    <TextBlock Text="ГРАФИКИ" Style="{StaticResource PanelLab}"/>
+                    <Border Background="#10131A" CornerRadius="6" BorderBrush="#2A3040" BorderThickness="1">
+                        <Canvas x:Name="GraphCanvas" Height="130" ClipToBounds="True" Margin="4"/>
+                    </Border>
+                    <TextBlock x:Name="LegendU" Text="— |U| средняя" Foreground="#6C9BFF" FontSize="11" Margin="2,4,0,0"/>
+                    <TextBlock x:Name="LegendP" Text="— p среднее" Foreground="#F0A860" FontSize="11" Margin="2,2,0,0"/>
+                </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <!-- Статус -->
+        <Border Grid.Row="2" Background="#1B1F2A" BorderBrush="#2A3040" BorderThickness="0,1,0,0">
+            <Grid>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0">
+                    <Border CornerRadius="10" Padding="10,3" Background="#262B38" Margin="0,0,10,0">
+                        <TextBlock x:Name="ContourChip" Text="Контур: —" Foreground="#E8EAF2" FontSize="12"/>
+                    </Border>
+                    <Border x:Name="ModeBadgeBg" CornerRadius="10" Padding="10,3" Background="#4A3A1A" Margin="0,0,10,0">
+                        <TextBlock x:Name="ModeBadge" Text="◌ ДИНАМИКА · расчёт…" Foreground="#FFD479" FontSize="12" FontWeight="Bold"/>
+                    </Border>
+                    <TextBlock x:Name="CoordBar" Text="X=0  Y=0" Foreground="#8A93A6" FontSize="12" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="ZoomBar" Text="   Масштаб: 100%" Foreground="#8A93A6" FontSize="12" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="TimeBar" Text="   t = 0.00 с · ×1.00" Foreground="#8A93A6" FontSize="12" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock x:Name="Status" HorizontalAlignment="Right" VerticalAlignment="Center"
+                           Margin="0,0,12,0" Foreground="#FF7A6E" FontWeight="Bold" FontSize="12"/>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

@@ -1,0 +1,294 @@
+namespace SFDB_1.Fluid;
+
+/// <summary>Примитив-линия (отрезок) контура. Несёт параметры теплообмена через стенку.</summary>
+public class LineSeg
+{
+    public double X1, Y1, X2, Y2;
+    /// <summary>Коэффициент теплопередачи к среде за стенкой, Вт/(м²·К). По умолчанию 0,1 — стенка
+    /// практически теплоизолирована (пользователь задаёт свои параметры, если стенка «подключена»).</summary>
+    public double HWall = 0.1;
+    /// <summary>Температура среды за стенкой, °C (по умолчанию 20). Для внутренних стенок
+    /// (жидкость с обеих сторон) не используется — там считается температура стенки.</summary>
+    public double TWall = 20.0;
+    public LineSeg() { }
+    public LineSeg(double x1, double y1, double x2, double y2) { X1 = x1; Y1 = y1; X2 = x2; Y2 = y2; }
+}
+
+/// <summary>Порт (краевое условие) — прямоугольник, перекрывающий стенку контура.
+/// Направления нет: поток определяется перепадом давления относительно соседнего поля.</summary>
+public class FlowZone
+{
+    public double X1, Y1, X2, Y2;
+    /// <summary>Тумблер порта: true — открыт (активен), false — заглушён (ячейки стенкой).</summary>
+    public bool IsOpen = true;
+    /// <summary>Избыточное давление точки, кПа. Задаёт граничное условие Дирихле.</summary>
+    public double Pressure = 2.25;
+    /// <summary>Температура, °C.</summary>
+    public double Temperature = 20.0;
+    /// <summary>Состав потока.</summary>
+    public Composition Comp = Composition.DefaultAir();
+}
+
+/// <summary>Арматура (задвижка): отрезок поперёк канала. Открыта — проход (преграда не ставится, контурные линии не разрезаются),
+/// закрыта — преграда-стенка (канал перекрыт). Минимальная длина — две ячейки сетки.</summary>
+public class Gate
+{
+    public double X1, Y1, X2, Y2;
+    /// <summary>Тумблер: true — проход (стенка снята), false — стенка (канал перекрыт).</summary>
+    public bool IsOpen = true;
+}
+
+/// <summary>Эскиз: линии-примитивы + порты → решатель.</summary>
+public class Sketch
+{
+    public List<LineSeg> Lines = new();
+    public List<FlowZone> Zones = new();
+    public List<Gate> Gates = new();
+    /// <summary>Неблокирующее примечание последнего BuildSolver (например, равные давления портов).</summary>
+    public string? LastNote;
+
+    static double DistToSeg(double px, double py, LineSeg s)
+    {
+        double dx = s.X2 - s.X1, dy = s.Y2 - s.Y1;
+        double len2 = dx * dx + dy * dy;
+        double t = len2 < 1e-9 ? 0 : Math.Clamp(((px - s.X1) * dx + (py - s.Y1) * dy) / len2, 0, 1);
+        double qx = s.X1 + t * dx - px, qy = s.Y1 + t * dy - py;
+        return Math.Sqrt(qx * qx + qy * qy);
+    }
+
+    /// <summary>Замкнут ли контур: ни один конец линии не висит в воздухе.</summary>
+    public bool IsClosed(double tol = 1.5)
+    {
+        int n = Lines.Count;
+        if (n < 3) return false;
+        foreach (var l in Lines)
+        {
+            if (!EndpointSupported(l.X1, l.Y1, l, tol)) return false;
+            if (!EndpointSupported(l.X2, l.Y2, l, tol)) return false;
+        }
+        return true;
+    }
+
+    bool EndpointSupported(double x, double y, LineSeg self, double tol)
+    {
+        foreach (var o in Lines)
+        {
+            if (ReferenceEquals(o, self)) continue;
+            if (DistToSeg(x, y, o) <= tol) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Удалить линии с висячими концами (не опирающимися на другие стенки).</summary>
+    public int PruneDangling(double tol = 1.5)
+    {
+        int removed = 0;
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var l in Lines.ToArray())
+            {
+                if (!EndpointSupported(l.X1, l.Y1, l, tol) || !EndpointSupported(l.X2, l.Y2, l, tol))
+                {
+                    Lines.Remove(l); removed++; changed = true;
+                }
+            }
+        } while (changed && Lines.Count > 0);
+        return removed;
+    }
+
+    /// <summary>Проверка портов. «Вход/выход» больше не различаются: порт сам становится
+    /// источником или стоком по знаку перепада. Правило «вывод ниже ввода» снято.</summary>
+    public string? ValidatePorts()
+    {
+        if (Zones.Count == 0) return "Задайте хотя бы один порт (краевое условие)";
+        LastNote = null;
+        double pMin = double.MaxValue, pMax = double.MinValue;
+        int open = 0;
+        foreach (var z in Zones)
+        {
+            double pAbs = Components.Atmosphere + z.Pressure * 1000.0;
+            if (pAbs <= 1000.0) return "Абсолютное давление порта должно быть выше нуля";
+            if (!z.IsOpen) continue;
+            open++;
+            pMin = Math.Min(pMin, z.Pressure); pMax = Math.Max(pMax, z.Pressure);
+        }
+        if (open == 0) return "Все порты закрыты — нет краевых условий давления";
+        if (pMax - pMin < 1e-9) LastNote = "Давления всех портов равны — течения не будет";
+        return null;
+    }
+
+    /// <summary>Растеризация эскиза в решатель: линии → стенки, BFS «снаружи»,
+    /// зоны → ячейки-порты с фиксированным давлением.</summary>
+    public FluidSolver? BuildSolver(int cell, out string? warning)
+    {
+        warning = null;
+        if (Lines.Count < 3) { warning = "Нужно минимум 3 линии"; return null; }
+        if (!IsClosed()) { warning = "Контур не замкнут — достройте линии"; return null; }
+        if (ValidatePorts() is { } vz) { warning = vz; return null; }
+
+        double minX = Lines.Min(l => Math.Min(l.X1, l.X2)) - 2 * cell;
+        double minY = Lines.Min(l => Math.Min(l.Y1, l.Y2)) - 2 * cell;
+        double maxX = Lines.Max(l => Math.Max(l.X1, l.X2)) + 2 * cell;
+        double maxY = Lines.Max(l => Math.Max(l.Y1, l.Y2)) + 2 * cell;
+        int W = (int)((maxX - minX) / cell) + 3, H = (int)((maxY - minY) / cell) + 3;
+        if (Rasterize(minX, minY, W, H, cell, out var solid, out var zoneCells, out var wallLine) is { } rz)
+        { warning = rz; return null; }
+
+        var solver = new FluidSolver(cell, minX, minY, W, H) { Solid = solid };
+        FillZoneSpecs(solver, zoneCells);
+        FillWallProps(solver, wallLine);
+        solver.Initialize();
+        return solver;
+    }
+
+    /// <summary>Параметры теплообмена стенок: ячейка стенки → линия эскиза (h, T). Арматура и порты
+    /// без параметров — теплоизолированы (h = 0).</summary>
+    void FillWallProps(FluidSolver solver, int[] wallLine)
+    {
+        for (int k = 0; k < wallLine.Length; k++)
+        {
+            int li = wallLine[k];
+            if (li >= 0 && li < Lines.Count) { solver.WallH[k] = Lines[li].HWall; solver.WallT[k] = Lines[li].TWall; }
+            else { solver.WallH[k] = 0; solver.WallT[k] = 0; }
+        }
+    }
+
+    /// <summary>Раскладка зон по решателю: пустые/закрытые порты — без ячеек (стенка).</summary>
+    void FillZoneSpecs(FluidSolver solver, List<List<int>> zoneCells)
+    {
+        solver.ZoneSpecs.Clear();
+        Array.Fill(solver.PortZone, -1);
+        for (int zi = 0; zi < Zones.Count; zi++)
+        {
+            var z = Zones[zi];
+            var cells = zi < zoneCells.Count ? zoneCells[zi] : new List<int>();
+            foreach (int k in cells) solver.PortZone[k] = zi;
+            solver.ZoneSpecs.Add(new ZoneSpec { P = z.Pressure, T = z.Temperature, Comp = z.Comp, Cells = cells });
+        }
+    }
+
+    /// <summary>Растеризация геометрии в готовую сетку (minX,minY,W,H,cell):
+    /// 1 — стенка, 2 — снаружи, 0 — расчётная область; открытые порты становятся ячейками области.
+    /// Возвращает текст ошибки или null.</summary>
+    public string? Rasterize(double minX, double minY, int W, int H, int cell,
+                             out byte[] solidOut, out List<List<int>> zoneCellsOut, out int[] wallLineOut)
+    {
+        var solid = new byte[W * H];
+        var zoneCells = new List<List<int>>();
+        var wallLine = new int[W * H];
+        Array.Fill(wallLine, -1);
+        solidOut = solid; zoneCellsOut = zoneCells; wallLineOut = wallLine;
+        int Idx(int i, int j) => j * W + i;
+        void Mark(double x, double y, int li)
+        {
+            int i = (int)((x - minX) / cell), j = (int)((y - minY) / cell);
+            if (i >= 0 && j >= 0 && i < W && j < H) { int k = Idx(i, j); solid[k] = 1; wallLine[k] = li; }
+        }
+
+        for (int li = 0; li < Lines.Count; li++)
+        {
+            var l = Lines[li];
+            double len = Math.Sqrt((l.X2 - l.X1) * (l.X2 - l.X1) + (l.Y2 - l.Y1) * (l.Y2 - l.Y1));
+            int steps = Math.Max(2, (int)(len / (cell * 0.5)));
+            for (int s = 0; s <= steps; s++)
+            {
+                double t = (double)s / steps;
+                Mark(l.X1 + (l.X2 - l.X1) * t, l.Y1 + (l.Y2 - l.Y1) * t, li);
+            }
+        }
+
+        // Арматура: открытая — проход (ничего не добавляем; контурные линии не разрезаются),
+        // закрытая — преграда-стенка
+        foreach (var gt in Gates)
+        {
+            double gx = gt.X2 - gt.X1, gy = gt.Y2 - gt.Y1;
+            double glen = Math.Sqrt(gx * gx + gy * gy);
+            if (glen < 2 * cell)
+                return $"Арматура короче двух ячеек ({glen / cell:F1} яч.) — проём был бы перекрыт";
+            if (gt.IsOpen) continue;
+            int gsteps = Math.Max(2, (int)(glen / (cell * 0.25)));
+            for (int s = 0; s <= gsteps; s++)
+            {
+                double t = (double)s / gsteps;
+                double x = gt.X1 + gx * t, y = gt.Y1 + gy * t;
+                int i = (int)((x - minX) / cell), j = (int)((y - minY) / cell);
+                if (i < 0 || j < 0 || i >= W || j >= H) continue;
+                solid[Idx(i, j)] = 1;
+            }
+        }
+
+        // BFS от рамки: всё достижимое — «снаружи»
+        var q = new Queue<int>();
+        for (int i = 0; i < W; i++) { q.Enqueue(Idx(i, 0)); q.Enqueue(Idx(i, H - 1)); }
+        for (int j = 0; j < H; j++) { q.Enqueue(Idx(0, j)); q.Enqueue(Idx(W - 1, j)); }
+        while (q.Count > 0)
+        {
+            int k = q.Dequeue();
+            if (solid[k] != 0) continue;
+            solid[k] = 2;
+            int i = k % W, j = k / W;
+            if (i > 0) q.Enqueue(k - 1);
+            if (i < W - 1) q.Enqueue(k + 1);
+            if (j > 0) q.Enqueue(k - W);
+            if (j < H - 1) q.Enqueue(k + W);
+        }
+
+        int interiorCount = 0;
+        for (int k = 0; k < W * H; k++) if (solid[k] == 0) interiorCount++;
+        if (interiorCount < 10) return "Внутри контура нет расчётной области";
+
+        bool AdjacentInterior(int i, int j)
+        {
+            if (i < 1 || j < 1 || i >= W - 1 || j >= H - 1) return false;
+            return solid[Idx(i - 1, j)] == 0 || solid[Idx(i + 1, j)] == 0
+                || solid[Idx(i, j - 1)] == 0 || solid[Idx(i, j + 1)] == 0;
+        }
+
+        // Порты: ячейки стенки в прямоугольнике зоны, граничащие с внутренней областью
+        for (int zi = 0; zi < Zones.Count; zi++)
+        {
+            var z = Zones[zi];
+            var portCells = new List<int>();
+            zoneCells.Add(portCells);
+            if (!z.IsOpen) continue;                   // заглушённый порт — стенка
+            for (int pad = 0; pad <= 2 && portCells.Count == 0; pad++)
+            {
+                int i0 = Math.Max(1, (int)((Math.Min(z.X1, z.X2) - pad * cell - minX) / cell));
+                int i1 = Math.Min(W - 2, (int)((Math.Max(z.X1, z.X2) + pad * cell - minX) / cell));
+                int j0 = Math.Max(1, (int)((Math.Min(z.Y1, z.Y2) - pad * cell - minY) / cell));
+                int j1 = Math.Min(H - 2, (int)((Math.Max(z.Y1, z.Y2) + pad * cell - minY) / cell));
+                for (int j = j0; j <= j1; j++)
+                    for (int i = i0; i <= i1; i++)
+                    {
+                        int k = Idx(i, j);
+                        if (solid[k] == 1 && AdjacentInterior(i, j))
+                        {
+                            solid[k] = 0;                 // порт — открытая ячейка с фиксированным давлением
+                            portCells.Add(k);
+                        }
+                    }
+            }
+            if (portCells.Count == 0) return $"Порт {(zi + 1)} не примыкает к стенке контура";
+        }
+        return null;
+    }
+
+    /// <summary>Warm-start: применить новые состояния портов/арматуры к уже идущему расчёту
+    /// без сброса полей (U, P, T, состав сохраняются).</summary>
+    public bool TryApplyBoundary(FluidSolver solver, out string? warning)
+    {
+        warning = null;
+        if (ValidatePorts() is { } vz) { warning = vz; return false; }
+        if (Rasterize(solver.OriginX, solver.OriginY, solver.W, solver.H, solver.Cell,
+                      out var solid, out var zoneCells, out var wallLine) is { } err)
+        { warning = err; return false; }
+        if (solid.Length != solver.Solid.Length) { warning = "Сетка изменилась — перезапустите расчёт"; return false; }
+        Array.Copy(solid, solver.Solid, solid.Length);
+        FillZoneSpecs(solver, zoneCells);
+        FillWallProps(solver, wallLine);
+        solver.RefreshMasks();
+        return true;
+    }
+}
