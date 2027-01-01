@@ -444,14 +444,39 @@ public static class Audit
         return sb.ToString();
     }
 
+    // T14 — снимок для UI идентичен рабочим полям на момент публикации
+    static void T14()
+    {
+        var s = New(10, 7, 4, 2, 3, 4);
+        for (int i = 2; i <= 8; i++) s.U[Ui(s, i, 3)] = 2f;
+        s.StepAdaptive(0.004, 24);
+        var sn = s.Snap;
+        bool ok = sn is not null;
+        int bad = 0;
+        if (sn is not null)
+        {
+            for (int k = 0; k < s.W * s.H; k++)
+            {
+                if (sn.CU[k] != s.CU[k] || sn.CV[k] != s.CV[k] || sn.P[k] != s.P[k]
+                    || sn.T[k] != s.T[k] || sn.Rho[k] != s.Rho[k]) bad++;
+                for (int c = 0; c < Components.Count; c++) if (sn.F[c][k] != s.F[c][k]) bad++;
+            }
+            ok = bad == 0 && sn.Particles.Length == s.Particles.Count
+                && sn.SimTime == s.SimTime && sn.AdvancedTime == s.AdvancedTime;
+        }
+        Check("T14 снимок полей для UI",
+            "снимок, опубликованный в конце StepAdaptive, посимвольно равен рабочим полям",
+            ok, $"расхождений {bad}, частиц {sn?.Particles.Length ?? -1}/{s.Particles.Count}, SimTime {N(s.SimTime)}");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 10 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 11 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14) };
         foreach (var t in tests)
         {
             try { t.Run(); }

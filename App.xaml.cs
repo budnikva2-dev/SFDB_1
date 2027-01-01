@@ -5,6 +5,8 @@ namespace SFDB_1;
 
 public partial class App : Application
 {
+    static DateTime lastErrorShown = DateTime.MinValue;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         // Диагностический режим: SFDB_1.exe --audit [путь] — прогон инвариантов без окна.
@@ -35,7 +37,20 @@ public partial class App : Application
         {
             try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "sfdb1_error.log"),
                 $"{DateTime.Now:HH:mm:ss} {args.Exception}\n"); } catch { }
-            args.Handled = true;   // не ронять приложение — показать ошибку в статусе нельзя, но живём
+            // B4: приложение живёт (эскиз можно спасти), но ошибка ВИДНА; не чаще раза в 5 с
+            if ((DateTime.Now - lastErrorShown).TotalSeconds > 5)
+            {
+                lastErrorShown = DateTime.Now;
+                MessageBox.Show(args.Exception.Message, "SFDB_1 — ошибка (расчёт мог быть прерван)",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            args.Handled = true;
+        };
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "sfdb1_error.log"),
+                $"{DateTime.Now:HH:mm:ss} UNOBSERVED {args.Exception}\n"); } catch { }
+            args.SetObserved();
         };
     }
 }

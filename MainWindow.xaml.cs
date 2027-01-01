@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     bool running;
     volatile bool stepping;           // расчёт идёт в фоновом потоке, UI не блокируется
     int solverGen;                    // защита от устаревшего фонового шага при смене решателя
+    readonly object stepGate = new(); // расчёт и смена границ — под одним замком (B3)
     const double DT = 0.004;   // модельных секунд на кадр (внутри — устойчивые подшаги по CFL)
     double timeScale = 1.0;    // замедление/ускорение времени: модельных секунд на кадр = DT * timeScale
     int SS = 3;                             // суперсэмплинг: пикселей битмапа на ячейку (адаптивный)
@@ -306,13 +307,16 @@ public partial class MainWindow : Window
             RefreshPortList();
             if (solver is not null)
             {
-                int zi = sketch.Zones.IndexOf(z);
-                if (zi >= 0 && zi < solver.ZoneSpecs.Count)
+                lock (stepGate)   // B3: параметры порта меняются между шагами, не во время шага
                 {
-                    var spec = solver.ZoneSpecs[zi];
-                    spec.P = z.Pressure;
-                    spec.T = z.Temperature;
-                    spec.Comp = z.Comp;
+                    int zi = sketch.Zones.IndexOf(z);
+                    if (zi >= 0 && zi < solver.ZoneSpecs.Count)
+                    {
+                        var spec = solver.ZoneSpecs[zi];
+                        spec.P = z.Pressure;
+                        spec.T = z.Temperature;
+                        spec.Comp = z.Comp;
+                    }
                 }
             }
             Status.Text = ""; Status.Foreground = Brushes.LightGreen;
@@ -877,16 +881,19 @@ public partial class MainWindow : Window
         string note = "";
         if (solver is not null)
         {
-            if (!sketch.TryApplyBoundary(solver, out var warn))
+            lock (stepGate)   // B3: смена границ не пересекается с фоновым шагом
             {
-                z.IsOpen = !open;                     // откат: например, закрыли последний порт
-                Status.Text = ""; Status.Foreground = Brushes.Orange;
-                Status.Text = "Нельзя: " + (warn ?? "краевое условие невыполнимо");
-                cb.IsChecked = z.IsOpen;
-                cb.Foreground = z.IsOpen ? Brushes.LightGreen : Brushes.Gray;
-                return;
+                if (!sketch.TryApplyBoundary(solver, out var warn))
+                {
+                    z.IsOpen = !open; // откат: например, закрыли последний порт
+                    Status.Text = ""; Status.Foreground = Brushes.Orange;
+                    Status.Text = "Нельзя: " + (warn ?? "краевое условие невыполнимо");
+                    cb.IsChecked = z.IsOpen;
+                    cb.Foreground = z.IsOpen ? Brushes.LightGreen : Brushes.Gray;
+                    return;
+                }
+                note = warn ?? "";
             }
-            note = warn ?? "";
         }
         UpdateZoneTip(z);
         cb.IsChecked = z.IsOpen;
@@ -907,7 +914,11 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog(this) != true) return;
         try
         {
-            File.WriteAllText(dlg.FileName, JsonSerializer.Serialize(sketch, JsonOpt));
+            // B5: атомная запись — сбой посреди записи не уничтожает существующий файл; .bak хранит прошлую версию
+            string tmp = dlg.FileName + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(sketch, JsonOpt));
+            if (File.Exists(dlg.FileName)) File.Replace(tmp, dlg.FileName, dlg.FileName + ".bak");
+            else File.Move(tmp, dlg.FileName);
             Status.Text = ""; Status.Foreground = Brushes.LightGreen;
             Status.Text = $"Сохранено: {System.IO.Path.GetFileName(dlg.FileName)}";
         }
@@ -1154,7 +1165,7 @@ public partial class MainWindow : Window
         if (!running || solver is null || fieldBmp is null) return;
         var s = solver;
 
-        // фоновый шаг решателя: пока считается, UI продолжает отрисовывать последнее поле
+        // фоновый шаг решателя: пока считается, UI рисует последний опубликованный снимок
         if (!stepping)
         {
             stepping = true;
@@ -1162,21 +1173,30 @@ public partial class MainWindow : Window
             double dtFrame = DT * timeScale;
             _ = Task.Run(() =>
             {
-                try { s.StepAdaptive(dtFrame, 24); }
+                try { lock (stepGate) { s.StepAdaptive(dtFrame, 24); } }
                 catch (Exception ex)
                 {
                     try { File.AppendAllText(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "sfdb1_error.log"), $"{DateTime.Now:HH:mm:ss} {ex}\n"); } catch { }
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        running = false; StartBtn.Content = "▶ ПУСК";
+                        SetModeBadge(false, "ОШИБКА РАСЧЁТА — остановлен");
+                        Status.Foreground = Brushes.Orange;
+                        Status.Text = "Расчёт остановлен: " + ex.Message;
+                    });
                 }
                 finally { if (gen == solverGen) stepping = false; }
             });
         }
+        var snap = System.Threading.Volatile.Read(ref s.Snap);
+        if (snap is null) return;   // первый шаг ещё не завершён — рисовать нечего
         frame++;
         var bmp = fieldBmp;
-        int BW = bmp.PixelWidth, BH = bmp.PixelHeight;   // W*SS × H*SS
+        int BW = bmp.PixelWidth, BH = bmp.PixelHeight; // W*SS × H*SS
         int W = s.W, H = s.H;
         byte[] px = new byte[BW * BH * 3];
 
-        // диапазоны скаляров по ячейкам
+        // диапазоны скаляров по ячейкам (B1: nOpen увеличивается РОВНО один раз на ячейку)
         double vmax = 0, pmin = 1e9, pmax = -1e9, cmax = 1e-9, sumU = 0, sumP = 0;
         double tmin = 1e9, tmax = -1e9, rmin = 1e9, rmax = -1e9;
         int nOpen = 0;
@@ -1184,17 +1204,17 @@ public partial class MainWindow : Window
         for (int k = 0; k < W * H; k++)
         {
             if (s.Solid[k] != 0) continue;
-            double mag = Math.Sqrt((double)s.CU[k] * s.CU[k] + s.CV[k] * s.CV[k]);
-            magBuf[nOpen++] = mag;
-            if (s.P[k] < pmin) pmin = s.P[k];
-            if (s.P[k] > pmax) pmax = s.P[k];
-            if (s.Rho[k] < rmin) rmin = s.Rho[k];
-            if (s.Rho[k] > rmax) rmax = s.Rho[k];
-            if (s.T[k] < tmin) tmin = s.T[k];
-            if (s.T[k] > tmax) tmax = s.T[k];
-            double c = s.F[compSel][k];
+            double mag = Math.Sqrt((double)snap.CU[k] * snap.CU[k] + snap.CV[k] * snap.CV[k]);
+            magBuf[nOpen] = mag;
+            if (snap.P[k] < pmin) pmin = snap.P[k];
+            if (snap.P[k] > pmax) pmax = snap.P[k];
+            if (snap.Rho[k] < rmin) rmin = snap.Rho[k];
+            if (snap.Rho[k] > rmax) rmax = snap.Rho[k];
+            if (snap.T[k] < tmin) tmin = snap.T[k];
+            if (snap.T[k] > tmax) tmax = snap.T[k];
+            double c = snap.F[compSel][k];
             if (c > cmax) cmax = c;
-            sumU += mag; sumP += s.P[k]; nOpen++;
+            sumU += mag; sumP += snap.P[k]; nOpen++;
         }
         if (nOpen == 0) return;
         // нормировка скорости по 98.5-му перцентилю: узкое горло становится красным,
@@ -1239,27 +1259,27 @@ public partial class MainWindow : Window
         lastVmax = nvmax;
 
         // заливка: билинейная интерполяция скаляра на каждый пиксель битмапа
-        Func<double, double, (byte, byte, byte)> sample;
+        Func<double, double, (byte r, byte g, byte b)> sample;
         switch (mode)
         {
             case ViewMode.Pressure:
                 if (PScaleAuto.IsChecked == true)
-                    sample = (fx, fy) => ColorMap((Bilin(s.P, fx, fy, W, H) - npmin) / npspan);
+                    sample = (fx, fy) => ColorMap((Bilin(snap.P, fx, fy, W, H) - npmin) / npspan);
                 else
-                    sample = (fx, fy) => ColorMap((Components.KPaToAti(Bilin(s.P, fx, fy, W, H) / 1000) - pMinAti) / pScaleSpan);
+                    sample = (fx, fy) => ColorMap((Components.KPaToAti(Bilin(snap.P, fx, fy, W, H) / 1000) - pMinAti) / pScaleSpan);
                 break;
             case ViewMode.Component:
-            {
-                var fc = s.F[compSel];
-                sample = (fx, fy) => ColorMap(Math.Min(1, Math.Max(0, Bilin(fc, fx, fy, W, H)) / ncmax));
-                break;
-            }
+                {
+                    var fc = snap.F[compSel];
+                    sample = (fx, fy) => ColorMap(Math.Min(1, Math.Max(0, Bilin(fc, fx, fy, W, H)) / ncmax));
+                    break;
+                }
             case ViewMode.Temperature:
-                sample = (fx, fy) => ColorMap((Bilin(s.T, fx, fy, W, H) - ntmin) / ntspan); break;
+                sample = (fx, fy) => ColorMap((Bilin(snap.T, fx, fy, W, H) - ntmin) / ntspan); break;
             default:
                 sample = (fx, fy) =>
                 {
-                    double u = Bilin(s.CU, fx, fy, W, H), v = Bilin(s.CV, fx, fy, W, H);
+                    double u = Bilin(snap.CU, fx, fy, W, H), v = Bilin(snap.CV, fx, fy, W, H);
                     return ColorMap(Math.Sqrt(u * u + v * v) / nvmax);
                 };
                 break;
@@ -1289,14 +1309,15 @@ public partial class MainWindow : Window
         else if (vecDraw.Children.Count > 0) vecDraw.Children.Clear();
         bmp.WritePixels(new Int32Rect(0, 0, BW, BH), px, BW * 3, 0);
 
-        // частицы — точки 2×2
+        // частицы — точки 2×2 (B2: из снимка-массива, не из живого списка)
         if (ParticlesOn.IsChecked == true)
         {
-            const int step = 2;      // шаг отрисовки частиц (раньше задавался слайдером «Плотность»)
+            const int step = 2; // шаг отрисовки частиц (раньше задавался слайдером «Плотность»)
             var buf = new byte[] { 250, 250, 252, 250, 250, 252, 250, 250, 252, 250, 250, 252 };
-            for (int i = 0; i < s.Particles.Count; i += step)
+            var parts = snap.Particles;
+            for (int i = 0; i < parts.Length; i += step)
             {
-                var (x, y) = s.Particles[i];
+                var (x, y) = parts[i];
                 int ci = (int)((x - s.OriginX) / s.Cell), cj = (int)((y - s.OriginY) / s.Cell);
                 if (ci < 1 || cj < 1 || ci >= W - 1 || cj >= H - 1) continue;
                 int b0 = ci * SS, b1 = cj * SS;
@@ -1331,11 +1352,11 @@ public partial class MainWindow : Window
             DrawGraph();
             LegendU.Text = $"— |U| средняя: {histU[^1]:F2} м/с";
             LegendP.Text = $"— p среднее: {Components.KPaToAti(histP[^1] / 1000):F4} ати";
-            RhoLab.Text = $"ρ: {rmin:F3}…{rmax:F3} кг/м³ · c ≥ {s.MinSoundSpeed:F0} м/с · Ma ≤ {s.MaxMach:F3}";
-            double advRate = s.RequestedTime > 1e-12 ? s.AdvancedTime / s.RequestedTime : 1.0;
+            RhoLab.Text = $"ρ: {rmin:F3}…{rmax:F3} кг/м³ · c ≥ {snap.MinSoundSpeed:F0} м/с · Ma ≤ {snap.MaxMach:F3}";
+            double advRate = snap.RequestedTime > 1e-12 ? snap.AdvancedTime / snap.RequestedTime : 1.0;
             TimeBar.Text = advRate > 0.999
-                ? $"   t = {s.SimTime:F2} с · ×{timeScale:F2}"
-                : $"   t = {s.SimTime:F2} с · ×{(timeScale * advRate):F2} (запрошено ×{timeScale:F2}, пройдено {100 * advRate:F1}%)";
+                ? $" t = {snap.SimTime:F2} с · ×{timeScale:F2}"
+                : $" t = {snap.SimTime:F2} с · ×{(timeScale * advRate):F2} (запрошено ×{timeScale:F2}, пройдено {100 * advRate:F1}%)";
         }
     }
 

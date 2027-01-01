@@ -97,6 +97,32 @@ public class FluidSolver
     public double SimTime;                          // физическое время [с]
     // H7: честность физического времени. Запрошено/пройдено/дефицит за вызов StepAdaptive [с].
     public double RequestedTime, AdvancedTime, TimeDeficit;
+
+    /// <summary>Неизменяемый снимок полей для UI. Публикуется в конце StepAdaptive;
+    /// UI читает только его — расчёт остаётся единственным писателем рабочих массивов.</summary>
+    public sealed class FrameSnapshot
+    {
+        public float[] CU = Array.Empty<float>(), CV = Array.Empty<float>();
+        public float[] P = Array.Empty<float>(), T = Array.Empty<float>(), Rho = Array.Empty<float>();
+        public float[][] F = Array.Empty<float[]>();
+        public (float x, float y)[] Particles = Array.Empty<(float, float)>();
+        public double SimTime, MaxMach, MinSoundSpeed, RequestedTime, AdvancedTime;
+    }
+    public FrameSnapshot? Snap;
+    void PublishSnapshot()
+    {
+        var sn = new FrameSnapshot
+        {
+            CU = (float[])CU.Clone(), CV = (float[])CV.Clone(),
+            P = (float[])P.Clone(), T = (float[])T.Clone(), Rho = (float[])Rho.Clone(),
+            F = new float[Components.Count][],
+            Particles = Particles.ToArray(),
+            SimTime = SimTime, MaxMach = MaxMach, MinSoundSpeed = MinSoundSpeed,
+            RequestedTime = RequestedTime, AdvancedTime = AdvancedTime
+        };
+        for (int c = 0; c < Components.Count; c++) sn.F[c] = (float[])F[c].Clone();
+        System.Threading.Volatile.Write(ref Snap, sn);
+    }
     public int PressureIterations;
     /// <summary>H15: температура больше не подрезается молча. Нарушение принципа максимума
     /// (начальные + граничные данные) только сигнализируется; численная страховка отдельна.</summary>
@@ -352,6 +378,7 @@ public class FluidSolver
         RequestedTime = requested;
         TimeDeficit = Math.Max(0.0, left);
         AdvancedTime = requested - TimeDeficit;
+        PublishSnapshot();
         return AdvancedTime;
     }
 
