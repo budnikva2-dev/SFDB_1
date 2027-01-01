@@ -31,6 +31,32 @@ public class FluidSolver
     public double[] HydraulicD = Array.Empty<double>(); // гидравлический диаметр канала в ячейке [м]
     double[] Lm2 = Array.Empty<double>();   // квадрат длины смешения по ячейкам (константа сетки)
 
+    // Круг 10: список внутренних ячеек и их активных соседей (строится при перестроении масок).
+    // Порядок соседей строго: справа, слева, сверху, снизу — как в ApplyA, чтобы порядок
+    // суммирования и все числа остались побитово прежними.
+    int[] IntIdx = Array.Empty<int>();
+    int[] IntNbr = Array.Empty<int>();
+    byte[] IntDeg = Array.Empty<byte>();
+    void BuildInterior()
+    {
+        var list = new List<int>(W * H);
+        for (int j = 0; j < H; j++)
+            for (int i = 0; i < W; i++)
+                if (Interior(Ci(i, j))) list.Add(Ci(i, j));
+        IntIdx = list.ToArray();
+        IntNbr = new int[IntIdx.Length * 4];
+        IntDeg = new byte[IntIdx.Length];
+        for (int p = 0; p < IntIdx.Length; p++)
+        {
+            int k = IntIdx[p], i = k % W, j = k / W, deg = 0;
+            if (UType[Ui(i + 1, j)] != 0) IntNbr[4 * p + deg++] = Ci(i + 1, j);
+            if (UType[Ui(i, j)] != 0) IntNbr[4 * p + deg++] = Ci(i - 1, j);
+            if (VType[Vi(i, j + 1)] != 0) IntNbr[4 * p + deg++] = Ci(i, j + 1);
+            if (VType[Vi(i, j)] != 0) IntNbr[4 * p + deg++] = Ci(i, j - 1);
+            IntDeg[p] = (byte)deg;
+        }
+    }
+
     // Граничные скорости (MAC): U[(W+1)*H] — нормаль по X, V[W*(H+1)] — по Y
     public float[] U = Array.Empty<float>(), V = Array.Empty<float>();
     float[] U0 = Array.Empty<float>(), V0 = Array.Empty<float>();
@@ -77,6 +103,10 @@ public class FluidSolver
     public int TempViolations;        // ячеек вне [tClampLo;tClampHi] за последний DeriveFields
     public double TempMaxExcess;      // максимальное превышение границы [K]
     public int TempGuardCount;        // неконечная T заменена фоном (страховка, не физика)
+    /// <summary>Как часто пересчитывать скорость звука и число Маха [шагов]. Это показатели:
+    /// на скорости, давления, перенос и теплообмен не влияют (подтверждено поиском по решению).</summary>
+    public int ThermoEvery = 5;
+    int thermoTick; bool thermoDirty = true;
 
     // ---- Профиль этапов шага (круг 9). Включается только на время замеров. ----
     public static bool Profiling;
@@ -235,6 +265,8 @@ public class FluidSolver
             tLo = Math.Min(tLo, tState); tHi = Math.Max(tHi, tState);
         }
         tClampLo = tLo - 0.1; tClampHi = tHi + 0.1;   // пассивная T: начальные + граничные данные, зазор 0.1
+        BuildInterior();
+        thermoDirty = true;
     }
 
     /// <summary>Начальные поля: воздух при 20 °C, давления/температуры/состав на портах.</summary>
@@ -382,6 +414,8 @@ public class FluidSolver
     void DeriveFields()
     {
         TempViolations = 0; TempMaxExcess = 0; TempGuardCount = 0;
+        bool doThermo = thermoDirty || ThermoEvery <= 1 || thermoTick % ThermoEvery == 0;
+        thermoTick++; thermoDirty = false;
         double[] y = new double[Components.Count];
         for (int k = 0; k < W * H; k++)
         {
@@ -412,9 +446,12 @@ public class FluidSolver
             CU[k] = (float)(0.5 * (U[Ui(ci, cj)] + U[Ui(ci + 1, cj)]));
             CV[k] = (float)(0.5 * (V[Vi(ci, cj)] + V[Vi(ci, cj + 1)]));
             // термодинамика: скорость звука по EOS (правило Вуда) и число Маха
-            CntSound++; double cLoc = Thermo.SoundSpeed(y, Components.Atmosphere + P[k], T[k]);
-            C[k] = (float)cLoc;
-            Ma[k] = (float)(Math.Sqrt((double)CU[k] * CU[k] + CV[k] * CV[k]) / Math.Max(1.0, cLoc));
+            if (doThermo)
+            {
+                CntSound++; double cLoc = Thermo.SoundSpeed(y, Components.Atmosphere + P[k], T[k]);
+                C[k] = (float)cLoc;
+                Ma[k] = (float)(Math.Sqrt((double)CU[k] * CU[k] + CV[k] * CV[k]) / Math.Max(1.0, cLoc));
+            }
         }
     }
 
@@ -624,31 +661,22 @@ public class FluidSolver
         void ApplyA(float[] x, float[] ax)
         {
             CntApplyA++;
-            for (int j = 0; j < H; j++)
-                for (int i = 0; i < W; i++)
-                {
-                    int k = Ci(i, j);
-                    if (!Interior(k)) { ax[k] = 0; continue; }
-                    double sum = 0;
-                    int ku = Ui(i + 1, j);
-                    if (UType[ku] != 0) sum += x[k] - x[Ci(i + 1, j)];
-                    ku = Ui(i, j);
-                    if (UType[ku] != 0) sum += x[k] - x[Ci(i - 1, j)];
-                    int kv = Vi(i, j + 1);
-                    if (VType[kv] != 0) sum += x[k] - x[Ci(i, j + 1)];
-                    kv = Vi(i, j);
-                    if (VType[kv] != 0) sum += x[k] - x[Ci(i, j - 1)];
-                    ax[k] = (float)sum;
-                }
+            for (int p = 0; p < IntIdx.Length; p++)
+            {
+                int k = IntIdx[p], b = 4 * p, deg = IntDeg[p];
+                double sum = 0;
+                for (int t = 0; t < deg; t++) sum += x[k] - x[IntNbr[b + t]];
+                ax[k] = (float)sum;
+            }
         }
         double bscale = 0;
         ApplyA(P, ad);
         double rz = 0;
-        for (int k = 0; k < n; k++)
+        for (int p = 0; p < IntIdx.Length; p++)
         {
-            double dg = Interior(k) ? DiagAt(k) : 1;
+            int k = IntIdx[p];
+            double dg = IntDeg[p];
             diagArr[k] = (float)dg;
-            if (!Interior(k)) { r[k] = 0; d[k] = 0; continue; }
             r[k] = (float)(rhs[k] - ad[k]);
             z[k] = (float)(r[k] / Math.Max(1e-9, dg));
             d[k] = z[k];
@@ -663,21 +691,21 @@ public class FluidSolver
         {
             ApplyA(d, ad);
             double dad = 0;
-            for (int k = 0; k < n; k++) dad += d[k] * ad[k];
-            if (dad <= 1e-20) break;
+            for (int p = 0; p < IntIdx.Length; p++) { int k = IntIdx[p]; dad += d[k] * ad[k]; }
+            if (dad <= 1e-20) { iters = it + 1; break; }
             double alpha = rz / dad;
-            for (int k = 0; k < n; k++) if (Interior(k)) P[k] += (float)(alpha * d[k]);
             double rzNew = 0;
-            for (int k = 0; k < n; k++)
+            for (int p = 0; p < IntIdx.Length; p++)
             {
-                if (!Interior(k)) { r[k] = 0; continue; }
+                int k = IntIdx[p];
+                P[k] += (float)(alpha * d[k]);
                 r[k] -= (float)(alpha * ad[k]);
                 z[k] = (float)(r[k] / Math.Max(1e-9, diagArr[k]));
                 rzNew += r[k] * z[k];
             }
             if (Math.Sqrt(rzNew) < tol) { iters = it + 1; break; }
             double beta = rzNew / Math.Max(1e-30, rz);
-            for (int k = 0; k < n; k++) d[k] = (float)(z[k] + beta * d[k]);
+            for (int p = 0; p < IntIdx.Length; p++) { int k = IntIdx[p]; d[k] = (float)(z[k] + beta * d[k]); }
             rz = rzNew;
             iters = it + 1;
         }
@@ -685,18 +713,7 @@ public class FluidSolver
         // физический предел: абсолютное давление не может быть ниже ~1 кПа; сверху — предел шкалы ати
         double pFloor = -Components.Atmosphere + 1000.0;
         double pCeil = Components.AtiToKPa(500) * 1000.0 * 1.05;
-        for (int k = 0; k < W * H; k++)
-            if (Interior(k)) P[k] = (float)Math.Clamp(P[k], pFloor, pCeil);
-
-        double DiagAt(int k)
-        {
-            int i = k % W, j = k / W; double dg = 0;
-            int ku = Ui(i + 1, j); if (UType[ku] != 0) dg += 1;
-            ku = Ui(i, j); if (UType[ku] != 0) dg += 1;
-            int kv = Vi(i, j + 1); if (VType[kv] != 0) dg += 1;
-            kv = Vi(i, j); if (VType[kv] != 0) dg += 1;
-            return dg;
-        }
+        for (int p = 0; p < IntIdx.Length; p++) { int k = IntIdx[p]; P[k] = (float)Math.Clamp(P[k], pFloor, pCeil); }
 
         // коррекция граничных скоростей: u -= dt/ρ * (P_R - P_L)/h (согласована с оператором выше)
         double maxV = Math.Max(4.0, 0.45 * h / dt);
