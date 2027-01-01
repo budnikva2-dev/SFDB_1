@@ -8,4 +8,13 @@
     <AssemblyName>SFDB_1</AssemblyName>
     <RootNamespace>SFDB_1</RootNamespace>
   </PropertyGroup>
+  <!-- Вложенный тестовый проект и артефакты аудита не входят в сборку главного проекта. -->
+  <ItemGroup>
+    <Compile Remove="SFDB_1.Smoke\**" />
+    <None Remove="SFDB_1.Smoke\**" />
+    <EmbeddedResource Remove="SFDB_1.Smoke\**" />
+    <Compile Remove="_audit\**" />
+    <None Remove="_audit\**" />
+    <EmbeddedResource Remove="_audit\**" />
+  </ItemGroup>
 </Project>

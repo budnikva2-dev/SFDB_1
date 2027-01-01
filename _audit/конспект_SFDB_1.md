@@ -59,3 +59,29 @@
   сохранить последнее состояние и ссылки, зафиксировать дату сжатия.
 - Обязательно указывать: дату, задачу, что решил QWEN, что исполнили (ПК/VS), где отчёт, что осталось открытым.
 - Если агент перехватывает работу — прочитать этот файл и основной файл правил ЦЕЛИКОМ, затем продолжить с последнего состояния.
+
+02.01.2027 00:00–00:25 — КРУГ 2 (дополнение)
+- QWEN уточнил приоритеты: H1/H6/H7; добавлены H9 (размерная ошибка в 4 проверках баланса массы Smoke)
+  и H10 (нет проверок баланса энергии). Решающая базовая сетка Smoke: CELL=4 px → Dx=0.04 м.
+- UI: CellSize 4..10 px, default 4; TimeScale 0..100, default 80 → ×1; Run() в Smoke вызывает StepAdaptive(0.004,24),
+  stepLimit=2000; фильтра по имени экзамена и проверки энергии в Smoke НЕТ.
+- Smoke считается минутами: нужен Release и таймаут 20 минут; базовый прогон перенаправлен в _audit/smoke_baseline_R02.txt.
+- VS-агент (together spot) создал Fluid/Audit.cs (T1..T6) и добавил разбор --audit в App.xaml.cs;
+  сборка Release 0 ошибок (1 warning CS7022); ядро не менялось. Запуск --audit отчёт не создал:
+  exe от 01.01 старше правок на момент проверки VS; после пересборки повтор запущен ПК-агентом.
+- Состояние: ждём полного догоняющего отчёта архитектору; GitHub трогать только по явному запросу QWEN.
+
+02.01.2027 00:36–00:55 — КРУГ 3
+- Причина CS7022: Program.cs вложенного Smoke попал в авто-глоббинг главного проекта; копия Program.cs удалена,
+  перенос папки Smoke не выполнялся. В SFDB_1.csproj добавлены Compile/None/EmbeddedResource Remove
+  для SFDB_1.Smoke\\** и _audit\\**. ProjectReference Smoke: ..\\SFDB_1\\SFDB_1.csproj (оригинал рядом).
+- VS-агент применил блоки A (Project tol=1e-4*bscale), B (shY/shX, walls), C (kFace(kA,kB,nuFace), nuf=UNu/VNu),
+  D (снят Math.Max(0,…) в ApplyWallHeat); FluidSolver.cs 1053→1061. App.xaml.cs не трогался (в promte не требовался),
+  Files modified фактом 3, не 4.
+- Release после правок: 0 ошибок, 0 предупреждений, CS7022 исчез.
+- audit_after_R03.txt: T1 ERROR (TargetInvocationException), T2 ERROR (IndexOutOfRange в ComputeDiagnostics:637),
+  T3 GREEN dragK=1.40234 walls_eff=2, T4 ERROR TargetParameterCountException (Audit.cs:125, kFace теперь 3 арг.),
+  T5 GREEN создано 0.000293255 Дж/м3, T6 GREEN потеря ≈ -2.22e-14%; ИТОГ красных 3 из 6.
+- Базовый audit_baseline_R03.txt НЕ получен: --audit зависал до устранения CS7022 и до правок VS.
+- Круг 3 лечит H1/H2/H8/H3/H4; отложены H5 (cp(T)), H7 (время), H9/H10 (эталоны Smoke). Smoke после правок запущен,
+  результат ожидается. Дальше — только по указанию архитектора.

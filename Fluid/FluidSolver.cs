@@ -391,7 +391,11 @@ public class FluidSolver
                     int k = Ui(i, j);
                     if (UType[k] == 0) continue;
                     int cRef = i < W ? Ci(i, j) : Ci(i - 1, j);
-                    double shY = ((i > 0 ? U0[Ui(i - 1, j)] : 0) - (i < W ? U0[Ui(i + 1, j)] : 0)) / Dx;
+                    // H2+H8: поперечный сдвиг du/dy. Соседние грани Ui(i,j±1) отстоят на 2*Dx;
+                    // у стенки — no-slip на расстоянии Dx/2 от грани.
+                    double shY = (j > 0 && UType[Ui(i, j - 1)] != 0 && j < H - 1 && UType[Ui(i, j + 1)] != 0)
+                        ? (U0[Ui(i, j - 1)] - U0[Ui(i, j + 1)]) / (2 * Dx)
+                        : U0[k] / (0.5 * Dx);
                     double nu = FaceViscosity(cRef, Math.Abs(shY));
                     UNu[k] = (float)nu;
                     double lap = 0;
@@ -404,8 +408,8 @@ public class FluidSolver
                     int walls = 0;
                     double dh = Dx;
                     double rho = Rho[cRef];
-                    if (j > 0 && !Open(i, j - 1) && Open(i, j)) { walls++; dh = HydraulicD[Ci(i, j)]; }
-                    if (j < H - 1 && !Open(i, j + 1) && Open(i, j - 1)) { walls++; dh = HydraulicD[Ci(i, j - 1)]; }
+                    if (j > 0 && !Open(i, j - 1) && Open(i, j)) { walls++; dh = HydraulicD[cRef]; }
+                    if (j < H - 1 && !Open(i, j + 1) && Open(i, j)) { walls++; dh = HydraulicD[cRef]; }
                     if (walls > 0)
                     {
                         for (int c = 0; c < Components.Count; c++) yBuf[c] = F[c][cRef];
@@ -424,7 +428,10 @@ public class FluidSolver
                     int k = Vi(i, j);
                     if (VType[k] == 0) continue;
                     int cRef = j < H ? Ci(i, j) : Ci(i, j - 1);
-                    double shX = ((j > 0 ? V0[Vi(i, j - 1)] : 0) - (j < H ? V0[Vi(i, j + 1)] : 0)) / Dx;
+                    // H2+H8: поперечный сдвиг dv/dx. Соседние грани Vi(i±1,j) отстоят на 2*Dx.
+                    double shX = (i > 0 && VType[Vi(i - 1, j)] != 0 && i < W - 1 && VType[Vi(i + 1, j)] != 0)
+                        ? (V0[Vi(i - 1, j)] - V0[Vi(i + 1, j)]) / (2 * Dx)
+                        : V0[k] / (0.5 * Dx);
                     double nu = FaceViscosity(cRef, Math.Abs(shX));
                     VNu[k] = (float)nu;
                     double lap = 0;
@@ -436,8 +443,8 @@ public class FluidSolver
                     int walls = 0;
                     double dh = Dx;
                     double rho = Rho[cRef];
-                    if (i > 0 && !Open(i - 1, j) && Open(i, j)) { walls++; dh = HydraulicD[Ci(i, j)]; }
-                    if (i < W - 1 && !Open(i + 1, j) && Open(i, j - 1)) { walls++; dh = HydraulicD[Ci(i, j - 1)]; }
+                    if (i > 0 && !Open(i - 1, j) && Open(i, j)) { walls++; dh = HydraulicD[cRef]; }
+                    if (i < W - 1 && !Open(i + 1, j) && Open(i, j)) { walls++; dh = HydraulicD[cRef]; }
                     if (walls > 0)
                     {
                         for (int c = 0; c < Components.Count; c++) yBuf[c] = F[c][cRef];
@@ -562,7 +569,9 @@ public class FluidSolver
             bscale = Math.Max(bscale, Math.Abs(r[k]));
         }
         int iters = 0;
-        double tol = Math.Max(0.02, 5e-4 * bscale);
+        // H1: критерий относительный — остаточный дисбаланс <= 0.01% характерного потока.
+        // Абсолютный пол 0.02 Па отключал проекцию на медленных течениях (ниже ~0.6 мм/с при Dx=4 см).
+        double tol = 1e-4 * bscale;
         for (int it = 0; it < maxIter && Math.Sqrt(rz) > tol; it++)
         {
             ApplyA(d, ad);
@@ -800,8 +809,8 @@ public class FluidSolver
                     if (Interior(k) || Interior(kb))
                     {
                         int kUp2 = U[kU] >= 0 ? (i > 0 ? Ci(i - 1, j) : -1) : (i + 2 < W ? Ci(i + 2, j) : -1);
-                        double nuf = 0.5 * (UNu[kU] + FaceViscosity(k, 0));
-                        FaceFlux(k, kb, kUp2, U[kU], URho[kU], nuf, kFace(k, kb));
+                        double nuf = UNu[kU];
+                        FaceFlux(k, kb, kUp2, U[kU], URho[kU], nuf, kFace(k, kb, nuf));
                     }
                 }
                 int kV = Vi(i, j + 1);
@@ -811,8 +820,8 @@ public class FluidSolver
                     if (Interior(k) || Interior(kb))
                     {
                         int kUp2 = V[kV] >= 0 ? (j > 0 ? Ci(i, j - 1) : -1) : (j + 2 < H ? Ci(i, j + 2) : -1);
-                        double nuf = 0.5 * (VNu[kV] + FaceViscosity(k, 0));
-                        FaceFlux(k, kb, kUp2, V[kV], VRho[kV], nuf, kFace(k, kb));
+                        double nuf = VNu[kV];
+                        FaceFlux(k, kb, kUp2, V[kV], VRho[kV], nuf, kFace(k, kb, nuf));
                     }
                 }
             }
@@ -833,16 +842,15 @@ public class FluidSolver
         double s = 0; for (int c = 0; c < Components.Count; c++) s += F0[c][k]; return s;
     }
 
-    double kFace(int kA, int kB)
+    double kFace(int kA, int kB, double nuFace)
     {
         double[] y = new double[Components.Count];
-        double kMol, cp, nuT, rho;
+        double kMol, cp, rho;
         if (kB >= 0)
         {
             for (int c = 0; c < Components.Count; c++) y[c] = 0.5 * (F[c][kA] + F[c][kB]);
             kMol = MixtureProps.Conductivity(y);
             cp = MixtureProps.Cp(y);
-            nuT = 0.5 * (FaceViscosity(kA, 0) + FaceViscosity(kB, 0));
             rho = 0.5 * (Rho[kA] + Rho[kB]);
         }
         else
@@ -850,10 +858,9 @@ public class FluidSolver
             for (int c = 0; c < Components.Count; c++) y[c] = F[c][kA];
             kMol = MixtureProps.Conductivity(y);
             cp = MixtureProps.Cp(y);
-            nuT = FaceViscosity(kA, 0);
             rho = Rho[kA];
         }
-        return kMol + rho * cp * (nuT / PrTurbulent);
+        return kMol + rho * cp * (nuFace / PrTurbulent);
     }
 
     /// <summary>Коэффициент теплоотдачи от среды к стенке [Вт/(м²·К)]: Dittus–Boelter (Re > 2300),
@@ -921,7 +928,9 @@ public class FluidSolver
                         watts += Math.Max(0, q) * Dx;
                     }
                 }
-                if (dq != 0) Enth[k] = (float)Math.Max(0, Enth[k] + dt * dq);
+                // H4: первый закон термодинамики. Обрезка нулём запрещала T<0 и впрыскивала
+                // до 12 кДж/м3 за шаг; знак энергии определяется балансом, а не клампом.
+                if (dq != 0) Enth[k] = (float)(Enth[k] + dt * dq);
             }
         WallHeatWatts = watts;
     }

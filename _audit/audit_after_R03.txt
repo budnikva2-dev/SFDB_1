@@ -1,0 +1,32 @@
+SFDB_1 · АУДИТ ТОЧНОСТИ · круг 2 · базовые замеры ДО правок ядра
+Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.
+[ERROR] T1: TargetInvocationException: Exception has been thrown by the target of an invocation.
+           at System.Reflection.MethodBaseInvoker.InvokeDirectByRefWithFewArgs(Object obj, Span`1 copyOfArgs, BindingFlags invokeAttr)
+   at System.Reflection.MethodBaseInvoker.InvokeWithOneArg(Object obj, BindingFlags invokeAttr, Binder binder, Object[] parameters, CultureInfo culture)
+   at System.Reflection.MethodBase.Invoke(Object obj, Object[] parameters)
+   at SFDB_1.Fluid.Audit.Call(FluidSolver s, String m, Object[] a) in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\Audit.cs:line 35
+   at SFDB_1.Fluid.Audit.T1() in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\Audit.cs:line 62
+   at SFDB_1.Fluid.Audit.RunAll() in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\Audit.cs:line 180
+[ERROR] T2: IndexOutOfRangeException: Index was outside the bounds of the array.
+           at SFDB_1.Fluid.FluidSolver.ComputeDiagnostics() in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\FluidSolver.cs:line 637
+   at SFDB_1.Fluid.FluidSolver.Project(Double dt) in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\FluidSolver.cs:line 632
+   at SFDB_1.Fluid.FluidSolver.Step(Double dt) in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\FluidSolver.cs:line 307
+   at SFDB_1.Fluid.Audit.T2() in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\Audit.cs:line 76
+   at SFDB_1.Fluid.Audit.RunAll() in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\Audit.cs:line 180
+[GREEN] T3 трение в щели высотой 1 ячейка
+        эталон: ламинар: dragK = walls*8*mu/(rho*dh*Dx), физических стенок 2 ⇒ walls_eff = 2
+        замер : dh=0.0171429, Re=1140.95, dragK замер=1.40234, на 1 стенку=0.70117, walls_eff=2, u: 1 -> 0.986171
+[ERROR] T4: TargetParameterCountException: Parameter count mismatch.
+           at System.Reflection.MethodBaseInvoker.ThrowTargetParameterCountException()
+   at System.Reflection.RuntimeMethodInfo.Invoke(Object obj, BindingFlags invokeAttr, Binder binder, Object[] parameters, CultureInfo culture)
+   at System.Reflection.MethodBase.Invoke(Object obj, Object[] parameters)
+   at SFDB_1.Fluid.Audit.Call(FluidSolver s, String m, Object[] a) in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\Audit.cs:line 35
+   at SFDB_1.Fluid.Audit.T4() in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\Audit.cs:line 125
+   at SFDB_1.Fluid.Audit.RunAll() in D:\Работа\И --- И ---\Проекты SLN\SFDB_1\SFDB_1 актуальная\SFDB_1\Fluid\Audit.cs:line 180
+[GREEN] T5 энергия при отрицательной температуре
+        эталон: первый закон: ΔEnth = dt*dq; охлаждение не может превращаться в нагрев
+        замер : T=-10 C, стенка -20 C, h=10 Вт/(м2·К); dq=-10000 Вт/м3; Enth: -12106.8 -> -12116.8; должно быть -12116.8; создано энергии 0.000293255 Дж/м3
+[GREEN] T6 честность физического времени
+        эталон: пройти запрошенный интервал целиком либо явно доложить дефицит вызывающему
+        замер : запрошено 0.0126492 с (DT=0.004 × timeScale 3.16, maxSubsteps=24); пройдено 0.0126492 с; потеряно -2.22045E-14%; MaxSpeed=0.556626 м/с
+ИТОГ: красных 3 из 6

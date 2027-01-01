@@ -7,6 +7,18 @@ public partial class App : Application
 {
     protected override void OnStartup(StartupEventArgs e)
     {
+        // Диагностический режим: SFDB_1.exe --audit [путь] — прогон инвариантов без окна.
+        if (e.Args.Length > 0 && e.Args[0] == "--audit")
+        {
+            string outPath = e.Args.Length > 1 ? e.Args[1]
+                : Path.Combine(AppContext.BaseDirectory, "audit_report.txt");
+            string report;
+            try { report = SFDB_1.Fluid.Audit.RunAll(); }
+            catch (Exception ex) { report = "AUDIT FAILED: " + ex; SFDB_1.Fluid.Audit.FailCount = 1; }
+            try { File.WriteAllText(outPath, report); } catch { }
+            Environment.Exit(SFDB_1.Fluid.Audit.FailCount > 0 ? 1 : 0);
+            return;
+        }
         base.OnStartup(e);
         DispatcherUnhandledException += (_, args) =>
         {
