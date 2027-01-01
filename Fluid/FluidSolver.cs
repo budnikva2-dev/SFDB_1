@@ -71,6 +71,9 @@ public class FluidSolver
     // H7: честность физического времени. Запрошено/пройдено/дефицит за вызов StepAdaptive [с].
     public double RequestedTime, AdvancedTime, TimeDeficit;
     public int PressureIterations;
+    /// <summary>H14: число открытых ячеек, где T упёрлась в границу клампа за последний DeriveFields.
+    /// 0 — кламп неактивен, температура согласована с запасённой энтальпией.</summary>
+    public int TempClampCount;
     public int IterOverride = 0, MaxPressureIter = 160;
     public bool DoProject = true;
 
@@ -188,7 +191,23 @@ public class FluidSolver
             if (z.Cells.Count > 0) { tLo = Math.Min(tLo, z.T); tHi = Math.Max(tHi, z.T); }
         for (int k = 0; k < W * H; k++)
             if (Solid[k] == 1 && WallH[k] > 0) { tLo = Math.Min(tLo, WallT[k]); tHi = Math.Max(tHi, WallT[k]); }
-        tClampLo = tLo - 0.1; tClampHi = tHi + 0.1;   // пассивная температура по принципу максимума
+        // H14: принцип максимума ограничивает T начальными И граничными данными. Раньше учитывались
+        // только текущие порты/стенки, поэтому после закрытия горячего источника (warm-start,
+        // переключение арматуры) оставшаяся в аппарате горячая среда объявлялась холодной.
+        // Инвентаризуем фактическое тепловое состояние; признак наличия среды — сумма S > 0
+        // (при первой инициализации поля ещё нулевые, и цикл ничего не добавляет).
+        double[] ySt = new double[Components.Count];
+        for (int k = 0; k < W * H; k++)
+        {
+            if (Solid[k] != 0) continue;
+            double sumSt = 0;
+            for (int c = 0; c < Components.Count; c++) { double sv = Math.Max(0, S[c][k]); ySt[c] = sv; sumSt += sv; }
+            if (sumSt <= 1e-12) continue;
+            for (int c = 0; c < Components.Count; c++) ySt[c] /= sumSt;
+            double tState = TempOf(ySt, Enth[k], sumSt, T[k]);
+            tLo = Math.Min(tLo, tState); tHi = Math.Max(tHi, tState);
+        }
+        tClampLo = tLo - 0.1; tClampHi = tHi + 0.1;   // пассивная T: начальные + граничные данные, зазор 0.1
     }
 
     /// <summary>Начальные поля: воздух при 20 °C, давления/температуры/состав на портах.</summary>
@@ -330,6 +349,7 @@ public class FluidSolver
 
     void DeriveFields()
     {
+        TempClampCount = 0;
         double[] y = new double[Components.Count];
         for (int k = 0; k < W * H; k++)
         {
@@ -349,7 +369,10 @@ public class FluidSolver
             Rho[k] = (float)r;
             for (int c = 0; c < Components.Count; c++) F[c][k] = (float)y[c];
             // H5: T из энтальпии с cp(T); тёплый старт от T прошлого шага, 2 итерации Ньютона
-            T[k] = (float)Math.Clamp(TempOf(y, Enth[k], r, T[k]), tClampLo, tClampHi);
+            double tRaw = TempOf(y, Enth[k], r, T[k]);
+            double tClamped = Math.Clamp(tRaw, tClampLo, tClampHi);
+            if (tClamped != tRaw) TempClampCount++;   // H14: усечение делаем видимым, не молчаливым
+            T[k] = (float)tClamped;
             int ci = k % W, cj = k / W;
             CU[k] = (float)(0.5 * (U[Ui(ci, cj)] + U[Ui(ci + 1, cj)]));
             CV[k] = (float)(0.5 * (V[Vi(ci, cj)] + V[Vi(ci, cj + 1)]));
