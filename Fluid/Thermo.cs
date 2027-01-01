@@ -57,18 +57,26 @@ public static class Thermo
         return h;
     }
 
-    public static double Temperature(double[] y, double hSpec) => Temperature(y, hSpec, 20.0, 4);
+    public static double Temperature(double[] y, double hSpec) => Temperature(y, hSpec, 20.0, 8);
 
-    /// <summary>Восстановление T по удельной энтальпии Ньютоном от начального приближения.
-    /// Тёплый старт (tGuess = T предыдущего шага) даёт ту же точность за 2 итерации вместо 4.</summary>
-    public static double Temperature(double[] y, double hSpec, double tGuess, int iters)
+    /// <summary>Восстановление T по удельной энтальпии. Ньютон с защитой скобки: h(T) выпукла,
+    /// поэтому шаг слева от корня забрасывает вправо; при вылете за локализованный интервал
+    /// берётся его середина. iters — ПРЕДЕЛ итераций, выход по достижении tolT [K].
+    /// Диапазон [-200;3000] — область применимости корреляций cp(T), не физический ограничитель.</summary>
+    public static double Temperature(double[] y, double hSpec, double tGuess, int iters, double tolT = 0.01)
     {
-        double tC = Math.Clamp(tGuess, -200.0, 3000.0);
+        const double TLo = -200.0, THi = 3000.0;
+        double tC = Math.Clamp(tGuess, TLo, THi);
+        double lo = TLo, hi = THi;
         for (int it = 0; it < Math.Max(1, iters); it++)
         {
-            double cp = Cp(y, tC);
-            tC -= (Enthalpy(y, tC) - hSpec) / Math.Max(100.0, cp);
-            tC = Math.Clamp(tC, -200.0, 3000.0);
+            double f = Enthalpy(y, tC) - hSpec;
+            if (f > 0) hi = tC; else if (f < 0) lo = tC; else return tC;
+            double tNext = tC - f / Math.Max(100.0, Cp(y, tC));
+            if (!(tNext > lo && tNext < hi)) tNext = 0.5 * (lo + hi);
+            tNext = Math.Clamp(tNext, TLo, THi);
+            if (Math.Abs(tNext - tC) < tolT) return tNext;
+            tC = tNext;
         }
         return tC;
     }

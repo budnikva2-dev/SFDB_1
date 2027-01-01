@@ -71,9 +71,11 @@ public class FluidSolver
     // H7: честность физического времени. Запрошено/пройдено/дефицит за вызов StepAdaptive [с].
     public double RequestedTime, AdvancedTime, TimeDeficit;
     public int PressureIterations;
-    /// <summary>H14: число открытых ячеек, где T упёрлась в границу клампа за последний DeriveFields.
-    /// 0 — кламп неактивен, температура согласована с запасённой энтальпией.</summary>
-    public int TempClampCount;
+    /// <summary>H15: температура больше не подрезается молча. Нарушение принципа максимума
+    /// (начальные + граничные данные) только сигнализируется; численная страховка отдельна.</summary>
+    public int TempViolations;        // ячеек вне [tClampLo;tClampHi] за последний DeriveFields
+    public double TempMaxExcess;      // максимальное превышение границы [K]
+    public int TempGuardCount;        // неконечная T заменена фоном (страховка, не физика)
     public int IterOverride = 0, MaxPressureIter = 160;
     public bool DoProject = true;
 
@@ -349,7 +351,7 @@ public class FluidSolver
 
     void DeriveFields()
     {
-        TempClampCount = 0;
+        TempViolations = 0; TempMaxExcess = 0; TempGuardCount = 0;
         double[] y = new double[Components.Count];
         for (int k = 0; k < W * H; k++)
         {
@@ -368,11 +370,14 @@ public class FluidSolver
                 for (int c = 0; c < Components.Count; c++) y[c] /= sn;
             Rho[k] = (float)r;
             for (int c = 0; c < Components.Count; c++) F[c][k] = (float)y[c];
-            // H5: T из энтальпии с cp(T); тёплый старт от T прошлого шага, 2 итерации Ньютона
+            // H5: T из энтальпии с cp(T), тёплый старт от T прошлого шага.
+            // H15: принцип максимума — свойство схемы, а не принуждение. Выход за границы
+            // начальных+граничных данных НЕ исправляется молча, а считается и показывается.
             double tRaw = TempOf(y, Enth[k], r, T[k]);
-            double tClamped = Math.Clamp(tRaw, tClampLo, tClampHi);
-            if (tClamped != tRaw) TempClampCount++;   // H14: усечение делаем видимым, не молчаливым
-            T[k] = (float)tClamped;
+            if (!double.IsFinite(tRaw)) { tRaw = Tambient; TempGuardCount++; }
+            double excess = Math.Max(tClampLo - tRaw, tRaw - tClampHi);
+            if (excess > 1e-6) { TempViolations++; TempMaxExcess = Math.Max(TempMaxExcess, excess); }
+            T[k] = (float)tRaw;
             int ci = k % W, cj = k / W;
             CU[k] = (float)(0.5 * (U[Ui(ci, cj)] + U[Ui(ci + 1, cj)]));
             CV[k] = (float)(0.5 * (V[Vi(ci, cj)] + V[Vi(ci, cj + 1)]));
@@ -881,7 +886,7 @@ public class FluidSolver
     double EnthOf(double[] y, double rho, double tC) => rho * Thermo.Enthalpy(y, tC);
     /// <summary>Обратная связь: T по объёмной энтальпии, тёплый старт от текущей T ячейки.</summary>
     double TempOf(double[] y, double enth, double rho, double tGuess)
-        => Thermo.Temperature(y, enth / Math.Max(0.05, rho), tGuess, 2);
+        => Thermo.Temperature(y, enth / Math.Max(0.05, rho), tGuess, 8);
 
     double kFace(int kA, int kB, double nuFace)
     {

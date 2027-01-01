@@ -202,16 +202,16 @@ public static class Audit
             s.RefreshMasks();
             for (int j = 2; j <= 4; j++)
                 for (int i = 2; i <= 8; i++) s.U[Ui(s, i, j)] = 2f;
-            int clampHits = 0;
-            for (int n = 0; n < 1500; n++) { s.Step(0.002); clampHits += s.TempClampCount; }
+            int clampHits = 0, guardHits = 0; double maxExc = 0;
+            for (int n = 0; n < 1500; n++) { s.Step(0.002); clampHits += s.TempViolations; maxExc = Math.Max(maxExc, s.TempMaxExcess); guardHits += s.TempGuardCount; }
             double tmin = double.MaxValue, tmax = double.MinValue;
             for (int k = 0; k < s.W * s.H; k++)
                 if (s.Solid[k] == 0) { tmin = Math.Min(tmin, s.T[k]); tmax = Math.Max(tmax, s.T[k]); }
             double srcHi = Math.Max(20.0, tw), srcLo = Math.Min(20.0, tw);
-            bool maxPrinciple = tmax <= srcHi + 0.05 && tmin >= srcLo - 0.05;
+            bool maxPrinciple = tmax <= srcHi + 0.05 && tmin >= srcLo - 0.05 && maxExc <= 0.05 && guardHits == 0;
             bool exchange = tw > 20 ? tmax > 60.0 : tmin < 5.0;
             if (!maxPrinciple || !exchange) lawHolds = false;
-            rep += $"\n          стенка {N(tw)}C, 3.0 с: T={N(tmin)}…{N(tmax)}C; источники {N(srcLo)}…{N(srcHi)}C; принцип максимума {(maxPrinciple ? "выполнен" : "НАРУШЕН")}; теплообмен {(exchange ? "есть" : "НЕТ")}; срабатываний клампа T={clampHits} (0 = схема сама соблюдает принцип); MaxSpeed={N(s.MaxSpeed)}, MaxMach={N(s.MaxMach)}";
+            rep += $"\n          стенка {N(tw)}C, 3.0 с: T={N(tmin)}…{N(tmax)}C; источники {N(srcLo)}…{N(srcHi)}C; принцип максимума {(maxPrinciple ? "выполнен" : "НАРУШЕН")}; теплообмен {(exchange ? "есть" : "НЕТ")}; нарушений принципа={clampHits}, макс.превышение={N(maxExc)} K, страховок={guardHits} (0 = схема сама соблюдает принцип); MaxSpeed={N(s.MaxSpeed)}, MaxMach={N(s.MaxMach)}";
         }
         Check("T7 принцип максимума и знак теплообмена",
             "пассивная T не выходит за [min(20,Twall); max(20,Twall)]; горячая стенка греет, холодная охлаждает",
@@ -299,7 +299,7 @@ public static class Audit
         Check("T10 смешение по первому закону",
             "T смеси = Temperature(y, (m1h1+m2h2)/(m1+m2)); при выпуклой h(T) она ВЫШЕ среднего арифметического",
             Math.Abs(tGot - tMixLaw) <= 0.5 && tMixLaw > tArith,
-            $"h(20)={N(hA)}, h(200)={N(hB)}, h_mix={N(hMix)}; T по закону={N(tMixLaw)}, среднее арифм={N(tArith)}, решатель={N(tGot)}; превышение над арифм={N(tMixLaw - tArith)} K; кламп={s.TempClampCount}");
+            $"h(20)={N(hA)}, h(200)={N(hB)}, h_mix={N(hMix)}; T по закону={N(tMixLaw)}, среднее арифм={N(tArith)}, решатель={N(tGot)}; превышение над арифм={N(tMixLaw - tArith)} K; нарушений={s.TempViolations}, превышение={N(s.TempMaxExcess)} K");
     }
 
     // T11 — решатель использует cp(T), а не константу 20 °C: круговой рейс T→Enth→T при 800 °C
@@ -322,12 +322,10 @@ public static class Audit
         s.T[k] = 20f;                                 // холодный старт: проверяем сходимость Ньютона
         Call(s, "DeriveFields");
         double tBack = s.T[k];
-        // бюджет метода: TempOf делает 2 итерации Ньютона; от 20 °C до 800 °C остаток ~1.2 K.
-        // Порог 3 K объявлен заранее как бюджет двух итераций, а не подгонка под замер.
         Check("T11 cp(T) вместо константы 20 °C",
-            "круговой рейс T→Enth→T восстанавливает заданную T в пределах бюджета 2 итераций Ньютона; cp при локальной T",
-            Math.Abs(tBack - tSet) <= 3.0 && cpT > cpConst * 1.15 && y[2] > 0.99,
-            $"метан (доля={N(y[2])}) 800C: cp_const={N(cpConst)}, cp(T)={N(cpT)}, отношение={N(cpT / cpConst)}; T задана {N(tSet)}, восстановлена {N(tBack)}, ошибка {N(tBack - tSet)} K; кламп={s.TempClampCount}");
+            "круговой рейс T→Enth→T восстанавливает T в пределах порога сходимости Ньютона 0.01 K (запас теста 0.05 K); без помощи клампа",
+            Math.Abs(tBack - tSet) <= 0.05 && cpT > cpConst * 1.15 && y[2] > 0.99 && s.TempViolations == 0,
+            $"метан (доля={N(y[2])}) 800C: cp_const={N(cpConst)}, cp(T)={N(cpT)}, отношение={N(cpT / cpConst)}; T задана {N(tSet)}, восстановлена {N(tBack)}, ошибка {N(tBack - tSet)} K; нарушений={s.TempViolations}");
     }
 
     // T12 — warm-start: закрытие горячего источника не должно остужать среду, оставшуюся в аппарате
@@ -355,7 +353,43 @@ public static class Audit
         Check("T12 warm-start: закрытие горячего источника не остужает среду",
             "энергия в аппарате не изменилась ⇒ T обязана остаться согласованной с Enth (начальные данные входят в принцип максимума)",
             Math.Abs(tAfter - tBefore) <= 0.5 && Math.Abs(eAfter - eBefore) <= 1e-3 * Math.Abs(eBefore),
-            $"T до={N(tBefore)}, после={N(tAfter)} (Δ{N(tAfter - tBefore)} K); Enth до={N(eBefore)}, после={N(eAfter)}; граница tClampHi до={N(hiBefore)}, после={N(hiAfter)}; кламп={s.TempClampCount}");
+            $"T до={N(tBefore)}, после={N(tAfter)} (Δ{N(tAfter - tBefore)} K); Enth до={N(eBefore)}, после={N(eAfter)}; граница tClampHi до={N(hiBefore)}, после={N(hiAfter)}; нарушений={s.TempViolations}, превышение={N(s.TempMaxExcess)} K");
+    }
+
+    // T13 — обратимость T→Enth→T по всему диапазону без всякого клампа (устойчивость Ньютона)
+    static void T13()
+    {
+        string rep = ""; bool ok = true; double worst = 0; int maxViol = 0;
+        var comps = new (int Idx, string Name)[] { (0, "воздух"), (2, "метан"), (3, "азот"), (4, "водород") };
+        var temps = new[] { -50.0, 0.0, 20.0, 200.0, 800.0, 1500.0 };
+        foreach (var c in comps)
+        {
+            foreach (var tSet in temps)
+            {
+                var s = New(6, 5, 4, 2);
+                int wall = Ci(s, 2, 1);
+                s.WallH[wall] = 1.0; s.WallT[wall] = tSet;   // объявленный источник
+                s.RefreshMasks();
+                int k = Ci(s, 2, 2);
+                var S = (float[][])Fld(s, "S")!;
+                var Enth = (float[])Fld(s, "Enth")!;
+                for (int q = 0; q < Components.Count; q++) S[q][k] = 0f;
+                S[c.Idx][k] = 0.70f;
+                Call(s, "DeriveFields");
+                double[] y = Y(s, k);
+                Enth[k] = (float)(0.70 * Thermo.Enthalpy(y, tSet));
+                s.T[k] = 20f;                               // холодный старт
+                Call(s, "DeriveFields");
+                double err = s.T[k] - tSet;
+                worst = Math.Max(worst, Math.Abs(err));
+                maxViol = Math.Max(maxViol, s.TempViolations);
+                if (Math.Abs(err) > 0.05 || s.TempViolations != 0 || s.TempGuardCount != 0) ok = false;
+                rep += $"\n          {c.Name} {N(tSet)}C -> {N(s.T[k])}C (ошибка {N(err)} K), нарушений={s.TempViolations}, страховок={s.TempGuardCount}";
+            }
+        }
+        Check("T13 обратимость T↔энтальпия без клампа",
+            "Ньютон со защитой скобки восстанавливает T в пределах 0.05 K при холодном старте; кламп снят, нарушений нет",
+            ok, $"худшая ошибка {N(worst)} K, макс.нарушений {maxViol};{rep}");
     }
 
     public static string RunAll()
@@ -365,7 +399,7 @@ public static class Audit
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13) };
         foreach (var t in tests)
         {
             try { t.Run(); }
