@@ -57,11 +57,14 @@ public static class Thermo
         return h;
     }
 
-    /// <summary>Температура [°C] по удельной энтальпии (Ньютон, 4 итерации).</summary>
-    public static double Temperature(double[] y, double hSpec)
+    public static double Temperature(double[] y, double hSpec) => Temperature(y, hSpec, 20.0, 4);
+
+    /// <summary>Восстановление T по удельной энтальпии Ньютоном от начального приближения.
+    /// Тёплый старт (tGuess = T предыдущего шага) даёт ту же точность за 2 итерации вместо 4.</summary>
+    public static double Temperature(double[] y, double hSpec, double tGuess, int iters)
     {
-        double tC = 20.0;
-        for (int it = 0; it < 4; it++)
+        double tC = Math.Clamp(tGuess, -200.0, 3000.0);
+        for (int it = 0; it < Math.Max(1, iters); it++)
         {
             double cp = Cp(y, tC);
             tC -= (Enthalpy(y, tC) - hSpec) / Math.Max(100.0, cp);

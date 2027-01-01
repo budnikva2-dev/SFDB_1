@@ -129,11 +129,10 @@ public class FluidSolver
             var z = ZoneSpecs[pz];
             double[] y = z.Comp.MassFractions();
             double rk = MixtureProps.Density(y, Components.Atmosphere + z.P * 1000.0, z.T);
-            double cp = MixtureProps.Cp(y);
             P[k] = (float)(z.P * 1000.0);
             T[k] = (float)z.T;
             Rho[k] = (float)rk;
-            Enth[k] = (float)(rk * cp * z.T);
+            Enth[k] = (float)EnthOf(y, rk, z.T);
             for (int c = 0; c < Components.Count; c++) { F[c][k] = (float)y[c]; S[c][k] = (float)(rk * y[c]); }
         }
     }
@@ -218,10 +217,9 @@ public class FluidSolver
                 P[k] = 0;
             }
             double rk = MixtureProps.Density(y, pAbs, tk);
-            double cp = MixtureProps.Cp(y);
             Rho[k] = (float)rk;
             T[k] = (float)tk;
-            Enth[k] = (float)(rk * cp * tk);
+            Enth[k] = (float)EnthOf(y, rk, tk);
             for (int c = 0; c < Components.Count; c++) { F[c][k] = (float)y[c]; S[c][k] = (float)(rk * y[c]); }
         }
     }
@@ -348,10 +346,10 @@ public class FluidSolver
             }
             if (sn > 1e-9 && Math.Abs(sn - 1) > 1e-5)
                 for (int c = 0; c < Components.Count; c++) y[c] /= sn;
-            double cp = MixtureProps.Cp(y);
             Rho[k] = (float)r;
             for (int c = 0; c < Components.Count; c++) F[c][k] = (float)y[c];
-            T[k] = (float)Math.Clamp(Enth[k] * inv / cp, tClampLo, tClampHi);
+            // H5: T из энтальпии с cp(T); тёплый старт от T прошлого шага, 2 итерации Ньютона
+            T[k] = (float)Math.Clamp(TempOf(y, Enth[k], r, T[k]), tClampLo, tClampHi);
             int ci = k % W, cj = k / W;
             CU[k] = (float)(0.5 * (U[Ui(ci, cj)] + U[Ui(ci + 1, cj)]));
             CV[k] = (float)(0.5 * (V[Vi(ci, cj)] + V[Vi(ci, cj + 1)]));
@@ -727,10 +725,9 @@ public class FluidSolver
                     var z = ZoneSpecs[pz];
                     double[] y = z.Comp.MassFractions();
                     double rk = MixtureProps.Density(y, Components.Atmosphere + z.P * 1000.0, z.T);
-                    double cp = MixtureProps.Cp(y);
                     T[k] = (float)z.T;
                     Rho[k] = (float)rk;
-                    Enth[k] = (float)(rk * cp * z.T);
+                    Enth[k] = (float)EnthOf(y, rk, z.T);
                     for (int c = 0; c < nc; c++) { F[c][k] = (float)y[c]; S[c][k] = (float)(rk * y[c]); }
                     continue;
                 }
@@ -840,9 +837,14 @@ public class FluidSolver
             if (!Interior(k)) continue;
             double sum = 0;
             for (int c = 0; c < nc; c++) { S[c][k] = (float)Math.Max(0, S[c][k] + dS[c][k]); sum += S[c][k]; }
-            if (sum < 1e-4)
-                for (int c = 0; c < nc; c++) S[c][k] = (float)(Composition.DefaultAir().MassFractions()[c] * 1.2);
             Enth[k] = Enth0[k] + dH[k];
+            if (sum < 1e-4)
+            {
+                // H13: состав и энергия сбрасываются вместе, иначе T считается по чужому составу
+                double[] ya = Composition.DefaultAir().MassFractions();
+                for (int c = 0; c < nc; c++) S[c][k] = (float)(ya[c] * 1.2);
+                Enth[k] = (float)EnthOf(ya, 1.2, Tambient);
+            }
         }
     }
 
@@ -850,6 +852,13 @@ public class FluidSolver
     {
         double s = 0; for (int c = 0; c < Components.Count; c++) s += F0[c][k]; return s;
     }
+
+    /// <summary>Единая связь (состав, T) ↔ объёмная энтальпия [Дж/м3].
+    /// Энтальпия от 0 °C с интегральным cp(T) по Thermo, а не cp при 20 °C.</summary>
+    double EnthOf(double[] y, double rho, double tC) => rho * Thermo.Enthalpy(y, tC);
+    /// <summary>Обратная связь: T по объёмной энтальпии, тёплый старт от текущей T ячейки.</summary>
+    double TempOf(double[] y, double enth, double rho, double tGuess)
+        => Thermo.Temperature(y, enth / Math.Max(0.05, rho), tGuess, 2);
 
     double kFace(int kA, int kB, double nuFace)
     {
@@ -859,14 +868,14 @@ public class FluidSolver
         {
             for (int c = 0; c < Components.Count; c++) y[c] = 0.5 * (F[c][kA] + F[c][kB]);
             kMol = MixtureProps.Conductivity(y);
-            cp = MixtureProps.Cp(y);
+            cp = Thermo.Cp(y, 0.5 * (T[kA] + T[kB]));
             rho = 0.5 * (Rho[kA] + Rho[kB]);
         }
         else
         {
             for (int c = 0; c < Components.Count; c++) y[c] = F[c][kA];
             kMol = MixtureProps.Conductivity(y);
-            cp = MixtureProps.Cp(y);
+            cp = Thermo.Cp(y, T[kA]);
             rho = Rho[kA];
         }
         return kMol + rho * cp * (nuFace / PrTurbulent);
@@ -878,7 +887,7 @@ public class FluidSolver
     {
         for (int c = 0; c < Components.Count; c++) yBuf[c] = F[c][k];
         double mu = MixtureProps.Viscosity(yBuf, Components.Atmosphere + P[k], T[k]);
-        double cp = MixtureProps.Cp(yBuf);
+        double cp = Thermo.Cp(yBuf, T[k]);
         double kf = MixtureProps.Conductivity(yBuf);
         double dh = Math.Max(Dx, HydraulicD[k]);
         double u = Math.Sqrt((double)CU[k] * CU[k] + CV[k] * CV[k]);
@@ -1007,7 +1016,7 @@ public class FluidSolver
 
     // ---------- Производные/отчётные методы ----------
 
-    public double CpMixAt(int k) { double[] y = new double[Components.Count]; for (int c = 0; c < y.Length; c++) y[c] = F[c][k]; return MixtureProps.Cp(y); }
+    public double CpMixAt(int k) { double[] y = new double[Components.Count]; for (int c = 0; c < y.Length; c++) y[c] = F[c][k]; return Thermo.Cp(y, T[k]); }
 
     /// <summary>Объёмный расход через ячейку [м³/с на 1 м глубины].</summary>
     public double FlowRateAt(int k)

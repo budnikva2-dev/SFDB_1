@@ -158,9 +158,9 @@ public static class Audit
         s.WallH[wall] = 10.0; s.WallT[wall] = -20.0;
         s.RefreshMasks();
         int k = Ci(s, 2, 2);
-        double rho = s.Rho[k], cp = MixtureProps.Cp(Y(s, k));
+        double rho = s.Rho[k];
         var Enth = (float[])Fld(s, "Enth")!;
-        double e0 = rho * cp * (-10.0);
+        double e0 = rho * Thermo.Enthalpy(Y(s, k), -10.0);
         Enth[k] = (float)e0; s.T[k] = -10f;
         double dt = 1e-3;
         Call(s, "ApplyWallHeat", dt);
@@ -271,6 +271,54 @@ public static class Audit
             $"600 шагов по 0.002 с; ΣEnth {N(e0)} -> {N(e1)}, отн.дрейф {N(dE)}; макс.дрейф массы {N(dM)};{per}; MaxSpeed={N(s.MaxSpeed)}, MaxDiv={N(s.MaxDivergence)}");
     }
 
+    // T10 — смешение по первому закону: T смеси из баланса энтальпии, а не среднее арифметическое
+    static void T10()
+    {
+        var s = New(6, 5, 4, 2);
+        int a = Ci(s, 2, 2), b = Ci(s, 3, 2);
+        var S = (float[][])Fld(s, "S")!;
+        var Enth = (float[])Fld(s, "Enth")!;
+        for (int c = 0; c < Components.Count; c++) { S[c][a] = 0f; S[c][b] = 0f; }
+        S[0][a] = 1.20f; S[0][b] = 1.20f;              // одинаковая масса воздуха
+        double hA = Thermo.Enthalpy(Y(s, a), 20.0), hB = Thermo.Enthalpy(Y(s, b), 200.0);
+        Enth[a] = (float)(1.20 * hA); Enth[b] = (float)(1.20 * hB);
+        double hMix = 0.5 * (hA + hB);
+        double tMixLaw = Thermo.Temperature(Y(s, a), hMix);
+        double tArith = 0.5 * (20.0 + 200.0);
+        // слияние в одну ячейку: масса и энтальпия складываются, T восстанавливается из h
+        double mTot = 2.40, eTot = Enth[a] + Enth[b];
+        for (int c = 0; c < Components.Count; c++) S[c][a] = (float)(S[c][a] + S[c][b]);
+        Enth[a] = (float)eTot;
+        Call(s, "DeriveFields");
+        double tGot = s.T[a];
+        Check("T10 смешение по первому закону",
+            "T смеси = Temperature(y, (m1h1+m2h2)/(m1+m2)); при cp(T) отличается от среднего арифметического",
+            Math.Abs(tGot - tMixLaw) <= 0.5,
+            $"h(20)={N(hA)}, h(200)={N(hB)}, h_mix={N(hMix)}; T по закону={N(tMixLaw)}, среднее арифм={N(tArith)}, решатель={N(tGot)}; отличие от арифм={N(tMixLaw - tArith)} K");
+    }
+
+    // T11 — решатель использует cp(T), а не константу 20 °C: круговой рейс T→Enth→T при 800 °C
+    static void T11()
+    {
+        var s = New(6, 5, 4, 2);
+        int k = Ci(s, 2, 2);
+        var S = (float[][])Fld(s, "S")!;
+        var Enth = (float[])Fld(s, "Enth")!;
+        for (int c = 0; c < Components.Count; c++) S[c][k] = 0f;
+        S[2][k] = 0.70f;                                // метан
+        double[] y = Y(s, k);
+        double rho = 0.70, tSet = 800.0;
+        double cpConst = MixtureProps.Cp(y), cpT = Thermo.Cp(y, tSet);
+        Enth[k] = (float)(rho * Thermo.Enthalpy(y, tSet));
+        s.T[k] = 20f;                                   // холодный старт: проверяем сходимость Ньютона
+        Call(s, "DeriveFields");
+        double tBack = s.T[k];
+        Check("T11 cp(T) вместо константы 20 °C",
+            "круговой рейс T→Enth→T восстанавливает заданную T; cp берётся при локальной T",
+            Math.Abs(tBack - tSet) <= 2.0 && cpT > cpConst * 1.15,
+            $"метан 800C: cp_const={N(cpConst)}, cp(T)={N(cpT)}, отношение={N(cpT / cpConst)}; T задана {N(tSet)}, восстановлена {N(tBack)}, ошибка {N(tBack - tSet)} K");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
@@ -278,7 +326,7 @@ public static class Audit
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4),
-              ("T5", T5), ("T6", T6), ("T7", T7), ("T8", T8), ("T9", T9) };
+              ("T5", T5), ("T6", T6), ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11) };
         foreach (var t in tests)
         {
             try { t.Run(); }
