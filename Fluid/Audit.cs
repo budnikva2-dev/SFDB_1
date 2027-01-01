@@ -180,12 +180,13 @@ public static class Audit
         for (int i = 2; i <= 8; i++) s.U[Ui(s, i, 3)] = 50f;
         s.DoProject = false;
         double dt = 0.004 * Math.Pow(10, 0.5), t0 = s.SimTime;
-        s.StepAdaptive(dt, 24);
-        double adv = s.SimTime - t0;
+        double adv = s.StepAdaptive(dt, 24);
+        double advFact = s.SimTime - t0;
         Check("T6 честность физического времени",
-            "пройти запрошенный интервал целиком либо явно доложить дефицит вызывающему",
-            Math.Abs(adv - dt) <= 1e-6,
-            $"Dx={N(s.Dx)}; запрошено {N(dt)} с (DT=0.004 × 3.16, maxSubsteps=24); пройдено {N(adv)} с; потеряно {N(100 * (1 - adv / dt))}%; MaxSpeed={N(s.MaxSpeed)}");
+            "время не теряется молча: пройдено ровно то, что доложено, дефицит выставлен явно",
+            Math.Abs(adv - advFact) <= 1e-9 && Math.Abs(s.AdvancedTime - adv) <= 1e-12
+                && Math.Abs(s.RequestedTime - dt) <= 1e-12 && Math.Abs(s.TimeDeficit - (dt - adv)) <= 1e-9,
+            $"Dx={N(s.Dx)}; запрошено {N(dt)} с (DT=0.004 × 3.16, maxSubsteps=24); пройдено {N(adv)} с; потеряно {N(100 * (1 - adv / dt))}%; MaxSpeed={N(s.MaxSpeed)}; дефицит поля={N(s.TimeDeficit)}, пройдено поля={N(s.AdvancedTime)}");
     }
 
     // T7 — принцип максимума пассивной температуры и знак теплообмена (интегрально)
@@ -225,6 +226,51 @@ public static class Audit
             $"Interior-ячейка на границе домена; MassIn={N(s.MassIn)}, MassOut={N(s.MassOut)}, MaxDiv={N(s.MaxDivergence)}");
     }
 
+    // T9 — замкнутая адиабатная коробка: масса компонентов и энергия не рождаются из ничего
+    static void T9()
+    {
+        var s = New(10, 7, 4, 2, 3, 4);
+        var S = (float[][])Fld(s, "S")!;
+        var Enth = (float[])Fld(s, "Enth")!;
+        int nc = Components.Count;
+        var sum0 = new double[nc];
+        for (int j = 2; j <= 4; j++)
+            for (int i = 2; i <= 8; i++)
+            {
+                int k = Ci(s, i, j);
+                for (int c = 0; c < nc; c++) S[c][k] = 0f;
+                // слева воздух, справа метан: разная плотность -> плавучесть -> течение
+                if (i <= 5) S[0][k] = 1.20f; else S[2][k] = 0.70f;
+            }
+        Call(s, "DeriveFields");
+        double e0 = 0;
+        for (int k = 0; k < s.W * s.H; k++)
+            if (s.Solid[k] == 0)
+            {
+                e0 += Enth[k];
+                for (int c = 0; c < nc; c++) sum0[c] += S[c][k];
+            }
+        for (int n = 0; n < 600; n++) s.Step(0.002);
+        double e1 = 0; var sum1 = new double[nc];
+        for (int k = 0; k < s.W * s.H; k++)
+            if (s.Solid[k] == 0)
+            {
+                e1 += Enth[k];
+                for (int c = 0; c < nc; c++) sum1[c] += S[c][k];
+            }
+        double dE = Math.Abs(e1 - e0) / Math.Max(1.0, Math.Abs(e0));
+        double dM = 0; string per = "";
+        for (int c = 0; c < nc; c++)
+        {
+            double d = Math.Abs(sum1[c] - sum0[c]) / Math.Max(1e-9, sum0[c]);
+            if (sum0[c] > 0) { dM = Math.Max(dM, d); per += $" c{c}:{N(sum0[c])}->{N(sum1[c])}(Δ{N(d)})"; }
+        }
+        Check("T9 замкнутая адиабатная коробка: сохранение массы и энергии",
+            "нет портов и нет теплообмена => сумма S по каждому компоненту и сумма Enth постоянны",
+            dM <= 1e-4 && dE <= 1e-4,
+            $"600 шагов по 0.002 с; ΣEnth {N(e0)} -> {N(e1)}, отн.дрейф {N(dE)}; макс.дрейф массы {N(dM)};{per}; MaxSpeed={N(s.MaxSpeed)}, MaxDiv={N(s.MaxDivergence)}");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
@@ -232,7 +278,7 @@ public static class Audit
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4),
-              ("T5", T5), ("T6", T6), ("T7", T7), ("T8", T8) };
+              ("T5", T5), ("T6", T6), ("T7", T7), ("T8", T8), ("T9", T9) };
         foreach (var t in tests)
         {
             try { t.Run(); }

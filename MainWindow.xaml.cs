@@ -1332,7 +1332,10 @@ public partial class MainWindow : Window
             LegendU.Text = $"— |U| средняя: {histU[^1]:F2} м/с";
             LegendP.Text = $"— p среднее: {Components.KPaToAti(histP[^1] / 1000):F4} ати";
             RhoLab.Text = $"ρ: {rmin:F3}…{rmax:F3} кг/м³ · c ≥ {s.MinSoundSpeed:F0} м/с · Ma ≤ {s.MaxMach:F3}";
-            TimeBar.Text = $"   t = {s.SimTime:F2} с · ×{timeScale:F2}";
+            double advRate = s.RequestedTime > 1e-12 ? s.AdvancedTime / s.RequestedTime : 1.0;
+            TimeBar.Text = advRate > 0.999
+                ? $"   t = {s.SimTime:F2} с · ×{timeScale:F2}"
+                : $"   t = {s.SimTime:F2} с · ×{(timeScale * advRate):F2} (запрошено ×{timeScale:F2}, пройдено {100 * advRate:F1}%)";
         }
     }
 

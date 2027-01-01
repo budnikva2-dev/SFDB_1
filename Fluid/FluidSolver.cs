@@ -68,6 +68,8 @@ public class FluidSolver
     public double MaxMach;                          // макс. число Маха по полю
     public double MinSoundSpeed;                    // минимальная скорость звука в поле [м/с]
     public double SimTime;                          // физическое время [с]
+    // H7: честность физического времени. Запрошено/пройдено/дефицит за вызов StepAdaptive [с].
+    public double RequestedTime, AdvancedTime, TimeDeficit;
     public int PressureIterations;
     public int IterOverride = 0, MaxPressureIter = 160;
     public bool DoProject = true;
@@ -252,10 +254,12 @@ public class FluidSolver
     public float[] CU = [], CV = [];
     double tClampLo = -100, tClampHi = 800;
 
-    /// <summary>Устойчивое продвижение на интервал dt с автоматическим разбиением по CFL/вязкости.</summary>
-    public void StepAdaptive(double dt, int maxSubsteps = 120)
+    /// <summary>Устойчивое продвижение на интервал dt с разбиением по CFL/вязкости.
+    /// Возвращает фактически пройденное время [с]; дефицит не скрывается (H7).</summary>
+    public double StepAdaptive(double dt, int maxSubsteps = 120)
     {
-        double left = Math.Clamp(dt, 0, 0.05);
+        double requested = Math.Clamp(dt, 0, 0.05);
+        double left = requested;
         for (int n = 0; n < maxSubsteps && left > 1e-9; n++)
         {
             double cfl = 0.35 * Dx / Math.Max(1.0, MaxSpeed);
@@ -264,10 +268,15 @@ public class FluidSolver
                 for (int k = 0; k < W * H; k++)
                     if (Solid[k] == 0) maxNu = Math.Max(maxNu, FaceViscosity(k, 50));
             double visc = 0.22 * Dx * Dx / maxNu;
-            double sub = Math.Clamp(Math.Min(left, Math.Min(cfl, visc)), 1e-6, 0.002);
+            // не выходить за остаток интервала: нижний зажим 1e-6 не должен превышать left
+            double sub = Math.Min(left, Math.Clamp(Math.Min(left, Math.Min(cfl, visc)), 1e-6, 0.002));
             Step(sub);
             left -= sub;
         }
+        RequestedTime = requested;
+        TimeDeficit = Math.Max(0.0, left);
+        AdvancedTime = requested - TimeDeficit;
+        return AdvancedTime;
     }
 
     public void Step(double dt)
