@@ -54,6 +54,125 @@ public partial class MainWindow : Window
     readonly Canvas nodeLayer = new() { IsHitTestVisible = false };
     string baseTitle = "";   // заголовок окна из XAML; режим дописывается к нему, сетка фона не трогается
 
+    // Правка узлов (круг 19). Активная стенка/узел; перетаскивание не трогает решатель.
+    LineSeg? activeLine; int activeNode = -1;
+    LineSeg? dragLine; int dragIndex = -1;
+
+    void ClearNodeEdit() { activeLine = null; activeNode = -1; dragLine = null; dragIndex = -1; }
+
+    void NodeHint(string action)
+    {
+        if (activeLine is null)
+        {
+            Status.Foreground = Brushes.Orange;
+            Status.Text = "Стенка не выбрана: W — перебор стенок, двойной клик по стенке — выбрать";
+            return;
+        }
+        int li = sketch.Lines.IndexOf(activeLine) + 1;
+        string act = activeNode >= 0 && activeNode < activeLine.Nodes.Count
+            ? $"узел #{activeNode + 1} ({activeLine.Nodes[activeNode].X:F0};{activeLine.Nodes[activeNode].Y:F0})"
+            : "узел не выбран";
+        Status.Foreground = Brushes.LightGreen;
+        Status.Text = $"Стенка {li}: узлов {activeLine.Nodes.Count}, {act} · {action}";
+    }
+
+    /// <summary>Геометрия изменена — прежние результаты недостоверны и убираются с экрана.
+    /// Расчёт НЕ запускается: правка допустима только при остановленном расчёте.</summary>
+    void InvalidateResults(string why)
+    {
+        running = false; StartBtn.Content = "▶ ПУСК";
+        uiMode = UiMode.Constructor;
+        solverGen++; stepping = false; solver = null; fieldBmp = null;
+        if (fieldImage is not null) { Scene.Children.Remove(fieldImage); fieldImage = null; }
+        vecDraw.Children.Clear();
+        restartNote = "";
+        UpdateContourChip();
+        ApplyUiMode();
+        Status.Foreground = Brushes.Orange;
+        Status.Text = why + " — прежние результаты сброшены, нажмите ▶ ПУСК для расчёта на новой геометрии";
+    }
+
+    void BeginNodeDrag(LineSeg l, int idx)
+    {
+        activeLine = l; activeNode = idx; dragLine = l; dragIndex = idx;
+        RebuildNodeLayer();
+        NodeHint("ЛКМ — тянуть, ПКМ — удалить, Esc — снять");
+    }
+
+    void FinishNodeDrag()
+    {
+        if (dragLine is null) return;
+        var l = dragLine;
+        dragLine = null; dragIndex = -1;
+        RebuildLineView(l); RebuildNodeLayer();
+        InvalidateResults("Геометрия стенки изменена");
+        NodeHint("нажмите ▶ ПУСК для расчёта на новой геометрии");
+    }
+
+    void DeleteActiveNode()
+    {
+        if (activeLine is null || activeNode < 0 || activeNode >= activeLine.Nodes.Count)
+        { NodeHint("промежуточный узел не выбран"); return; }
+        var l = activeLine;
+        l.Nodes.RemoveAt(activeNode);
+        activeNode = -1; dragLine = null; dragIndex = -1;
+        RebuildLineView(l); RebuildNodeLayer();
+        InvalidateResults("Узел удалён, стенка спрямлена");
+        NodeHint("результаты сброшены · нажмите ▶ ПУСК");
+    }
+
+    void CycleWall()
+    {
+        if (sketch.Lines.Count == 0) { Status.Foreground = Brushes.Orange; Status.Text = "Стенок нет"; return; }
+        int i = activeLine is null ? -1 : sketch.Lines.IndexOf(activeLine);
+        activeLine = sketch.Lines[(i + 1) % sketch.Lines.Count];
+        activeNode = activeLine.Nodes.Count > 0 ? 0 : -1;
+        RebuildNodeLayer();
+        NodeHint("Insert — новый узел, Tab — следующий узел, стрелки — двигать");
+    }
+
+    void CycleNode()
+    {
+        if (activeLine is null) { CycleWall(); return; }
+        if (activeLine.Nodes.Count == 0)
+        { NodeHint("узлов нет — Insert создаёт узел в середине длинного отрезка"); return; }
+        activeNode = (activeNode + 1) % activeLine.Nodes.Count;
+        RebuildNodeLayer();
+        NodeHint("стрелки — двигать, ПКМ — удалить");
+    }
+
+    void InsertNodeByKey()
+    {
+        if (activeLine is null) CycleWall();
+        if (activeLine is null) return;
+        int seg = activeLine.LongestSegmentIndex();
+        activeLine.InsertNodeMid(seg);
+        activeNode = seg;
+        RebuildLineView(activeLine); RebuildNodeLayer();
+        InvalidateResults("Узел добавлен");
+        NodeHint("результаты сброшены · стрелки — двигать, ПКМ — удалить");
+    }
+
+    void MoveActiveNode(double dx, double dy)
+    {
+        if (activeLine is null || activeNode < 0 || activeNode >= activeLine.Nodes.Count)
+        { NodeHint("узел не выбран — Tab выбирает узел"); return; }
+        var n = activeLine.Nodes[activeNode];
+        n.X += dx; n.Y += dy;
+        RebuildLineView(activeLine); RebuildNodeLayer();
+        InvalidateResults("Узел перемещён");
+        NodeHint("результаты сброшены · стрелки — двигать, ПКМ — удалить");
+    }
+
+    void HideCursorGuides()
+    {
+        CrossH.Visibility = CrossV.Visibility = Visibility.Collapsed;
+        CoordTip.Visibility = Visibility.Collapsed;
+        if (rubberLine is not null) rubberLine.Visibility = Visibility.Collapsed;
+        if (zonePreview is not null) zonePreview.Visibility = Visibility.Collapsed;
+        if (gatePreview is not null) gatePreview.Visibility = Visibility.Collapsed;
+    }
+
     /// <summary>Единственный писатель вида режима. Режим не пишется в Status — его затирает
     /// сообщение о стационарном состоянии (урок B8).</summary>
     void ApplyUiMode()
@@ -180,6 +299,8 @@ public partial class MainWindow : Window
         Canvas.SetZIndex(nodeLayer, 6);
         Scene.Children.Add(nodeLayer);
         baseTitle = Title;
+        View.ClipToBounds = true;                       // содержимое не выходит за канву
+        View.MouseLeave += (_, _) => HideCursorGuides(); // курсор ушёл на другой монитор — превью не следуют
         ApplyUiMode();
         lastSavedJson = SketchJson();
         StartAutosave();
@@ -271,6 +392,52 @@ public partial class MainWindow : Window
         if (!EnterConstructorIfAllowed()) return;
         var screen = e.GetPosition(View);
         var world = ScreenToWorld(screen);
+
+        // Double-click and node editing (round 19).
+        var wpick = sketch.PickAt(world.X, world.Y, zoom);
+        if (e.ClickCount == 2)
+        {
+            pending = null;
+            if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
+            if (wpick.Kind == PickKind.Node) { BeginNodeDrag(wpick.Line!, wpick.Index); return; }
+            if (wpick.Kind == PickKind.Wall)
+            {
+                activeLine = wpick.Line!;
+                activeNode = activeLine.Nodes.Count > 0 ? 0 : -1;
+                RebuildNodeLayer();
+                NodeHint("ЛКМ по отрезку — новый узел, Insert — узел в середине, Esc — снять правку");
+                return;
+            }
+            if (wpick.Kind == PickKind.Junction)
+            {
+                Status.Foreground = Brushes.Orange;
+                Status.Text = "Это стык стенок — он не перемещается и не удаляется; правьте промежуточные узлы";
+                return;
+            }
+            ClearNodeEdit(); RebuildNodeLayer();
+            return;
+        }
+        if (activeLine is not null)
+        {
+            if (wpick.Kind == PickKind.Node && ReferenceEquals(wpick.Line, activeLine))
+            { BeginNodeDrag(activeLine, wpick.Index); return; }
+            if (wpick.Kind == PickKind.Wall && ReferenceEquals(wpick.Line, activeLine))
+            {
+                int idx = activeLine.InsertNodeNear(world.X, world.Y, zoom);
+                if (idx >= 0)
+                {
+                    RebuildLineView(activeLine);
+                    BeginNodeDrag(activeLine, idx);
+                    InvalidateResults("Узел добавлен");
+                    NodeHint("результаты сброшены · ЛКМ — тянуть, Esc — снять");
+                    return;
+                }
+            }
+            ClearNodeEdit(); RebuildNodeLayer();
+            Status.Foreground = Brushes.Orange;
+            Status.Text = "Правка узлов снята — клик был вне выбранной стенки";
+            return;
+        }
 
         if (tool == Tool.Eraser)
         {
@@ -480,6 +647,7 @@ public partial class MainWindow : Window
     void Field_LeftUp(object sender, MouseButtonEventArgs e)
     {
         if (!EnterConstructorIfAllowed()) return;
+        if (dragLine is not null) { FinishNodeDrag(); return; }
         if (gateStart is { } gs && gatePreview is not null)
         {
             var gw = ScreenToWorld(e.GetPosition(View));
@@ -511,6 +679,17 @@ public partial class MainWindow : Window
     void Field_MouseMove(object sender, MouseEventArgs e)
     {
         var screen = e.GetPosition(View);
+        bool inside = screen.X >= 0 && screen.Y >= 0 && screen.X <= View.ActualWidth && screen.Y <= View.ActualHeight;
+        if (!inside)
+        {
+            // Keep previews fixed while the pointer is outside the canvas, including on another monitor.
+            HideCursorGuides();
+            prevScreen = screen;
+            return;
+        }
+        if (rubberLine is not null) rubberLine.Visibility = Visibility.Visible;
+        if (zonePreview is not null) zonePreview.Visibility = Visibility.Visible;
+        if (gatePreview is not null) gatePreview.Visibility = Visibility.Visible;
         CrossH.Visibility = CrossV.Visibility = Visibility.Visible;
         CrossH.X1 = 0; CrossH.X2 = View.ActualWidth; CrossH.Y1 = screen.Y; CrossH.Y2 = screen.Y;
         CrossV.Y1 = 0; CrossV.Y2 = View.ActualHeight; CrossV.X1 = screen.X; CrossV.X2 = screen.X;
@@ -526,6 +705,20 @@ public partial class MainWindow : Window
             ApplyTransform(); prevScreen = screen; return;
         }
         prevScreen = screen;
+
+        if (dragLine is not null)
+        {
+            if (e.LeftButton != MouseButtonState.Pressed) { FinishNodeDrag(); return; }
+            if (dragIndex >= 0 && dragIndex < dragLine.Nodes.Count)
+            {
+                dragLine.Nodes[dragIndex].X = world.X;
+                dragLine.Nodes[dragIndex].Y = world.Y;
+                RebuildLineView(dragLine);
+                RebuildNodeLayer();
+                NodeHint("отпустите ЛКМ — геометрия применится, расчёт останется остановленным");
+            }
+            return;
+        }
 
         if (tool == Tool.Eraser && e.LeftButton == MouseButtonState.Pressed)
         {
@@ -599,12 +792,9 @@ public partial class MainWindow : Window
         {
             case PickKind.Node:
                 if (!EnterConstructorIfAllowed()) return;
-                pick.Line!.Nodes.RemoveAt(pick.Index);
-                RebuildLineView(pick.Line!);
-                RebuildNodeLayer();
-                UpdateContourChip();
-                Status.Foreground = Brushes.LightGreen;
-                Status.Text = "Узел удалён — стенка спрямлена через соседей. Нажмите ▶ ПУСК для пересчёта на новой геометрии";
+                activeLine = pick.Line;
+                activeNode = pick.Index;
+                DeleteActiveNode();
                 return;
             case PickKind.Junction:
                 // Решение владельца: стык не удаляется — иначе контур разомкнётся или потребуется
@@ -775,13 +965,38 @@ public partial class MainWindow : Window
 
     void Field_KeyDown(object sender, KeyEventArgs e)
     {
+        // Do not consume editing shortcuts while focus is in an input control.
+        if (e.OriginalSource is System.Windows.Controls.TextBox
+            || e.OriginalSource is System.Windows.Controls.ComboBox
+            || e.OriginalSource is System.Windows.Controls.Slider) return;
         if (e.Key == Key.Escape)
         {
             pending = null;
             if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
+            ClearNodeEdit();
+            RebuildNodeLayer();
             return;
         }
-        if (e.Key == Key.Delete) Undo_Click(sender, e);
+        // Delete already means Undo in this window; keep that existing binding unchanged.
+        if (e.Key == Key.Delete) { Undo_Click(sender, e); return; }
+        if (!GeometryEditable)
+        {
+            if (e.Key is Key.W or Key.Tab or Key.Insert or Key.Left or Key.Right or Key.Up or Key.Down)
+            { EnterConstructorIfAllowed(); e.Handled = true; }
+            return;
+        }
+        double step = (SnapOn.IsChecked == true ? SnapStep : 1.0)
+            * ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? 10 : 1);
+        switch (e.Key)
+        {
+            case Key.W: CycleWall(); e.Handled = true; return;
+            case Key.Tab: CycleNode(); e.Handled = true; return;
+            case Key.Insert: InsertNodeByKey(); e.Handled = true; return;
+            case Key.Left: MoveActiveNode(-step, 0); e.Handled = true; return;
+            case Key.Right: MoveActiveNode(step, 0); e.Handled = true; return;
+            case Key.Up: MoveActiveNode(0, -step); e.Handled = true; return;
+            case Key.Down: MoveActiveNode(0, step); e.Handled = true; return;
+        }
     }
 
     void Undo_Click(object s, RoutedEventArgs e)
@@ -1184,11 +1399,13 @@ public partial class MainWindow : Window
             if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
             foreach (var v in gateViews.Values) Scene.Children.Remove(v);
             gateViews.Clear();
-            // B7: эскиз ЗАМЕНЯЕТСЯ, а не дополняется — иначе открытие дописывает линии к текущим
-            sketch.Lines.Clear(); sketch.Zones.Clear(); sketch.Gates.Clear();
-            foreach (var l in loaded.Lines) { lineViews[l] = MakeLineView(l); sketch.Lines.Add(l); }
-            foreach (var z in loaded.Zones) { zoneViews[z] = MakeZoneView(z); sketch.Zones.Add(z); }
-            foreach (var gt in loaded.Gates) { gateViews[gt] = MakeGateView(gt); sketch.Gates.Add(gt); }
+            vecDraw.Children.Clear();
+            ClearNodeEdit();
+            // The model replaces sketch contents (B7); the window only rebuilds the views.
+            sketch.ReplaceWith(loaded);
+            foreach (var l in sketch.Lines) lineViews[l] = MakeLineView(l);
+            foreach (var z in sketch.Zones) zoneViews[z] = MakeZoneView(z);
+            foreach (var gt in sketch.Gates) gateViews[gt] = MakeGateView(gt);
             pruned = PruneAndRefresh();
             UpdateContourChip();
             ApplyUiMode();   // B11: ПОСЛЕ замены линий — метки строятся по НОВОМУ эскизу
@@ -1756,7 +1973,9 @@ public partial class MainWindow : Window
         foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
         foreach (var v in gateViews.Values) Scene.Children.Remove(v);
         lineViews.Clear(); zoneViews.Clear(); gateViews.Clear();
-        sketch.Lines.Clear(); sketch.Zones.Clear(); sketch.Gates.Clear();
+        sketch.ClearAll();
+        ClearNodeEdit();
+        vecDraw.Children.Clear();
         if (fieldImage is not null) { Scene.Children.Remove(fieldImage); fieldImage = null; }
         if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
         rubberLine = null; pending = null; solverGen++; stepping = false; solver = null; fieldBmp = null;

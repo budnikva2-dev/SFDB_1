@@ -717,14 +717,103 @@ public static class Audit
         return sb.ToString();
     }
 
+    // T23 — replacing sketch contents must not append, and rasterization must match the replacement.
+    static void T23()
+    {
+        var a = new Sketch();
+        a.Lines.Add(new LineSeg(0, 0, 200, 0));
+        a.Lines.Add(new LineSeg(200, 0, 200, 200));
+        a.Lines.Add(new LineSeg(200, 200, 0, 200));
+        a.Lines.Add(new LineSeg(0, 200, 0, 0));
+        a.Zones.Add(new FlowZone { X1 = -4, Y1 = 80, X2 = 4, Y2 = 120 });
+        a.Zones.Add(new FlowZone { X1 = 80, Y1 = -4, X2 = 120, Y2 = 4 });
+        a.Gates.Add(new Gate { X1 = 100, Y1 = 0, X2 = 100, Y2 = 40 });
+        var b = new Sketch();
+        b.Lines.Add(new LineSeg(0, 0, 160, 0));
+        b.Lines.Add(new LineSeg(160, 0, 80, 160));
+        b.Lines.Add(new LineSeg(80, 160, 0, 0));
+        b.Zones.Add(new FlowZone { X1 = 60, Y1 = -4, X2 = 100, Y2 = 4, Pressure = 1 });
+        string before = $"{a.Lines.Count}/{a.Zones.Count}/{a.Gates.Count}";
+        a.ReplaceWith(b);
+        string after = $"{a.Lines.Count}/{a.Zones.Count}/{a.Gates.Count}";
+        bool counts = a.Lines.Count == 3 && a.Zones.Count == 1 && a.Gates.Count == 0;
+        string? ea = a.Rasterize(-20, -20, 70, 60, 4, out var sa, out _, out _);
+        string? eb = b.Rasterize(-20, -20, 70, 60, 4, out var sb, out _, out _);
+        int diff = 0;
+        if (ea is null && eb is null) for (int k = 0; k < sa.Length; k++) if (sa[k] != sb[k]) diff++;
+        a.ClearAll();
+        bool cleared = a.Lines.Count == 0 && a.Zones.Count == 0 && a.Gates.Count == 0;
+        Check("T23 замена содержимого эскиза",
+            "ReplaceWith заменяет линии/зоны/арматуру (не сумма); растеризация равна новому эскизу; ClearAll обнуляет",
+            counts && ea is null && eb is null && diff == 0 && cleared,
+            $"линии/зоны/арматура до {before}, после {after}; ошибки {ea ?? "нет"} / {eb ?? "нет"}; различающихся ячеек {diff}; ClearAll {cleared}");
+    }
+
+    // T24 — node insertion projects onto a subsegment, keeps chain order, and rejects distant points.
+    static void T24()
+    {
+        var l = new LineSeg(0, 0, 200, 0);
+        int i1 = l.InsertNodeNear(100, -5, 1.0);
+        int i2 = l.InsertNodeNear(150, 4, 1.0);
+        int i3 = l.InsertNodeNear(50, -3, 1.0);
+        int i4 = l.InsertNodeNear(100, -40, 1.0);   // 40 exceeds the 9 px radius
+        var xs = l.Nodes.Select(n => n.X).ToArray();
+        var ys = l.Nodes.Select(n => n.Y).ToArray();
+        bool ok = i1 == 0 && i2 == 1 && i3 == 0 && i4 == -1
+               && l.Nodes.Count == 3 && xs[0] == 50 && xs[1] == 100 && xs[2] == 150
+               && ys.All(v => v == 0) && l.Chain().Length == 5;
+        Check("T24 вставка узла в проекцию на подотрезок",
+            "узел ложится НА отрезок, порядок обхода сохраняется, вне радиуса 9 экранных px — отказ",
+            ok,
+            $"индексы {i1},{i2},{i3},{i4} (ожидается 0,1,0,-1); X узлов {string.Join(",", xs)}; Y {string.Join(",", ys)}; точек цепочки {l.Chain().Length}");
+    }
+
+    // T25 — moving a node changes rasterized geometry, not just its drawing.
+    static void T25()
+    {
+        Sketch Make(double nx)
+        {
+            var s = new Sketch();
+            s.Lines.Add(new LineSeg(0, 0, 200, 0));
+            var r = new LineSeg(200, 0, 200, 200);
+            r.Nodes.Add(new WallNode(nx, 100));
+            s.Lines.Add(r);
+            s.Lines.Add(new LineSeg(200, 200, 0, 200));
+            s.Lines.Add(new LineSeg(0, 200, 0, 0));
+            return s;
+        }
+        var a = Make(260); var b = Make(300);
+        var c = new Sketch();
+        c.Lines.Add(new LineSeg(0, 0, 200, 0));
+        c.Lines.Add(new LineSeg(200, 0, 300, 100));
+        c.Lines.Add(new LineSeg(300, 100, 200, 200));
+        c.Lines.Add(new LineSeg(200, 200, 0, 200));
+        c.Lines.Add(new LineSeg(0, 200, 0, 0));
+        string? ea = a.Rasterize(-20, -20, 110, 70, 4, out var sa, out _, out _);
+        string? eb = b.Rasterize(-20, -20, 110, 70, 4, out var sb, out _, out _);
+        string? ec = c.Rasterize(-20, -20, 110, 70, 4, out var sc, out _, out _);
+        int diff = 0, diff2 = 0;
+        if (ea is null && eb is null && ec is null)
+            for (int k = 0; k < sa.Length; k++)
+            {
+                if (sa[k] != sb[k]) diff++;
+                if (sb[k] != sc[k]) diff2++;
+            }
+        bool closed = a.IsClosed() && b.IsClosed();
+        Check("T25 перемещение узла меняет расчётную геометрию",
+            "сдвиг узла меняет растеризацию (>0 ячеек) и совпадает с набором прямых по тем же точкам; замкнутость сохраняется",
+            ea is null && eb is null && ec is null && diff > 0 && diff2 == 0 && closed,
+            $"ошибки {ea ?? "нет"}/{eb ?? "нет"}/{ec ?? "нет"}; изменено ячеек {diff} (ожидается >0); расхождение с прямыми {diff2} (0); замкнут {closed}");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 18 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 19 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25) };
         foreach (var t in tests)
         {
             try { t.Run(); }

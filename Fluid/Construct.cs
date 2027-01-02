@@ -36,6 +36,61 @@ public class LineSeg
     /// Порядок списка = порядок обхода от (X1,Y1) к (X2,Y2). Пусто — прямая линия.
     /// Концы линии — узлы соединения, они хранятся в X1/Y1/X2/Y2 и здесь НЕ дублируются.</summary>
     public List<WallNode> Nodes = new();
+
+    /// <summary>Inserts a node at the projection onto the nearest subsegment when the cursor is
+    /// within the screen-space wall radius. The node is inserted in chain order.</summary>
+    /// <param name="x">Cursor X coordinate in sketch space.</param>
+    /// <param name="y">Cursor Y coordinate in sketch space.</param>
+    /// <param name="zoom">Current view zoom; screen radius is divided by this value.</param>
+    /// <param name="wallPx">Maximum hit distance in screen pixels.</param>
+    /// <returns>The inserted node's index, or -1 when no segment is close enough.</returns>
+    public int InsertNodeNear(double x, double y, double zoom, double wallPx = 9)
+    {
+        double rad = wallPx / Math.Max(0.05, zoom);
+        var p = Chain();
+        int bestSeg = -1; double bestD = rad, bestT = 0;
+        for (int i = 0; i + 1 < p.Length; i++)
+        {
+            double dx = p[i + 1].X - p[i].X, dy = p[i + 1].Y - p[i].Y;
+            double len2 = dx * dx + dy * dy;
+            double t = len2 < 1e-9 ? 0 : Math.Clamp(((x - p[i].X) * dx + (y - p[i].Y) * dy) / len2, 0, 1);
+            double qx = p[i].X + t * dx - x, qy = p[i].Y + t * dy - y;
+            double d = Math.Sqrt(qx * qx + qy * qy);
+            if (d < bestD) { bestD = d; bestSeg = i; bestT = t; }
+        }
+        if (bestSeg < 0) return -1;
+        double nx = p[bestSeg].X + bestT * (p[bestSeg + 1].X - p[bestSeg].X);
+        double ny = p[bestSeg].Y + bestT * (p[bestSeg + 1].Y - p[bestSeg].Y);
+        Nodes.Insert(bestSeg, new WallNode(nx, ny));
+        return bestSeg;
+    }
+
+    /// <summary>Returns the index of the longest subsegment, where the Insert key can add a node.</summary>
+    /// <returns>The first index of the longest subsegment.</returns>
+    public int LongestSegmentIndex()
+    {
+        var p = Chain(); int best = 0; double bl = -1;
+        for (int i = 0; i + 1 < p.Length; i++)
+        {
+            double dx = p[i + 1].X - p[i].X, dy = p[i + 1].Y - p[i].Y;
+            double l2 = dx * dx + dy * dy;
+            if (l2 > bl) { bl = l2; best = i; }
+        }
+        return best;
+    }
+
+    /// <summary>Inserts a node at the midpoint of a subsegment for keyboard editing.</summary>
+    /// <param name="seg">Subsegment index in the chain.</param>
+    /// <returns>The newly inserted node.</returns>
+    public WallNode InsertNodeMid(int seg)
+    {
+        var p = Chain();
+        seg = Math.Clamp(seg, 0, p.Length - 2);
+        var n = new WallNode(0.5 * (p[seg].X + p[seg + 1].X), 0.5 * (p[seg].Y + p[seg + 1].Y));
+        Nodes.Insert(seg, n);
+        return n;
+    }
+
     /// <summary>Цепочка точек стенки: начало, промежуточные узлы, конец.</summary>
     public (double X, double Y)[] Chain()
     {
@@ -120,6 +175,20 @@ public class Sketch
         foreach (var l in Lines) { double d = DistToSeg(x, y, l); if (d < bd) { bd = d; best = l; } }
         return best is null ? new PickTarget { Kind = PickKind.None } : new PickTarget { Kind = PickKind.Wall, Line = best };
     }
+
+    /// <summary>Replaces this sketch's contents rather than appending them; the model is the single writer.</summary>
+    /// <param name="src">Sketch whose lines, zones, and gates replace the current contents.</param>
+    public void ReplaceWith(Sketch src)
+    {
+        Lines.Clear(); Zones.Clear(); Gates.Clear();
+        foreach (var l in src.Lines) Lines.Add(l);
+        foreach (var z in src.Zones) Zones.Add(z);
+        foreach (var g in src.Gates) Gates.Add(g);
+        LastNote = null;
+    }
+
+    /// <summary>Clears all sketch contents and the last build note.</summary>
+    public void ClearAll() { Lines.Clear(); Zones.Clear(); Gates.Clear(); LastNote = null; }
 
     static double Dist(double ax, double ay, double bx, double by)
     { double dx = ax - bx, dy = ay - by; return Math.Sqrt(dx * dx + dy * dy); }
