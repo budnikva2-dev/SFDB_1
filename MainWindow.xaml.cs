@@ -25,6 +25,7 @@ public partial class MainWindow : Window
     readonly Dictionary<SketchSegment, Shape> segmentViews = new();
 
     Point? pending;
+    SketchSegment? trimBoundary;
     List<Point>? polyPoints;                 // незавершённая точка линии
     List<Point>? splinePoints;
     List<Point>? bezierPoints;
@@ -81,6 +82,7 @@ public partial class MainWindow : Window
         activeLine = null; activeNode = -1; dragLine = null; dragIndex = -1;
         weldGroup = null; weldDragging = false;
         splinePoints = null; bezierPoints = null;
+        trimBoundary = null;
     }
 
     void NodeHint(string action)
@@ -795,7 +797,6 @@ public partial class MainWindow : Window
         }
         else if (tool == Tool.Trim)
         {
-            // Find new geometry locally because the legacy model picker intentionally remains Lines-only.
             SketchSegment? bestSegment = null; double bestDistance = 9 / Math.Max(0.05, zoom);
             foreach (var candidate in sketch.Segments)
             {
@@ -810,30 +811,43 @@ public partial class MainWindow : Window
                     if (distance < bestDistance) { bestDistance = distance; bestSegment = candidate; }
                 }
             }
-            if (bestSegment is not null)
+
+            if (trimBoundary is null)
             {
-                sketch.Segments.Remove(bestSegment);
-                if (segmentViews.Remove(bestSegment, out var segmentView)) Scene.Children.Remove(segmentView);
-                UpdateContourChip();
+                if (bestSegment is null)
+                {
+                    Status.Foreground = Brushes.Orange;
+                    Status.Text = "Trim не выполнен: пересечение не найдено";
+                    return;
+                }
+                trimBoundary = bestSegment;
                 Status.Foreground = Brushes.LightGreen;
-                Status.Text = "Сегмент удалён (обрезка)";
+                Status.Text = "Граница Trim выбрана; кликните по обрезаемому сегменту";
+                return;
+            }
+
+            if (bestSegment is null)
+            {
+                Status.Foreground = Brushes.Orange;
+                Status.Text = "Trim не выполнен: пересечение не найдено";
+                return;
+            }
+
+            int targetIndex = sketch.Segments.IndexOf(bestSegment);
+            if (targetIndex >= 0 && sketch.Trim(trimBoundary, bestSegment, world.X, world.Y))
+            {
+                if (segmentViews.Remove(bestSegment, out var oldView)) Scene.Children.Remove(oldView);
+                SketchSegment trimmedSegment = sketch.Segments[targetIndex];
+                segmentViews[trimmedSegment] = MakeSegmentView(trimmedSegment);
+                trimBoundary = null;
+                InvalidateResults("Геометрия изменена");
+                Status.Foreground = Brushes.LightGreen;
+                Status.Text = "Сегмент обрезан";
             }
             else
             {
-                var tp = sketch.PickAt(world.X, world.Y, zoom);
-                if (tp.Kind == PickKind.Wall && tp.Line is not null)
-                {
-                    sketch.Lines.Remove(tp.Line);
-                    if (lineViews.Remove(tp.Line, out var lineView)) Scene.Children.Remove(lineView);
-                    UpdateContourChip();
-                    Status.Foreground = Brushes.LightGreen;
-                    Status.Text = "Сегмент удалён (обрезка)";
-                }
-                else
-                {
-                    Status.Foreground = Brushes.Orange;
-                    Status.Text = "Обрезка: кликните по стенке, которую хотите удалить";
-                }
+                Status.Foreground = Brushes.Orange;
+                Status.Text = "Trim не выполнен: пересечение не найдено";
             }
         }
         else if (tool == Tool.Gate) // Арматура: тянем отрезок вдоль стенки канала

@@ -695,6 +695,155 @@ public class Sketch
         return best is null ? new PickTarget { Kind = PickKind.None } : new PickTarget { Kind = PickKind.Wall, Line = best };
     }
 
+    /// <summary>Splits a line, arc, or circle at the nearest point to the supplied coordinates.</summary>
+    /// <param name="seg">The segment to split.</param>
+    /// <param name="x">The split point X coordinate.</param>
+    /// <param name="y">The split point Y coordinate.</param>
+    /// <returns>The two parts, or two null values when the point is not on a supported segment.</returns>
+    public (SketchSegment? left, SketchSegment? right) SplitAt(SketchSegment seg, double x, double y)
+    {
+        if (seg is null) throw new System.ArgumentNullException(nameof(seg));
+        if (seg is CircleSegment circle)
+        {
+            double radius = Math.Sqrt((x - circle.CX) * (x - circle.CX) + (y - circle.CY) * (y - circle.CY));
+            if (circle.Radius <= 0 || Math.Abs(radius - circle.Radius) > 1.0) return (null, null);
+            double angle = Math.Atan2(y - circle.CY, x - circle.CX);
+            var a = new ArcSegment { CX = circle.CX, CY = circle.CY, Radius = circle.Radius, StartAngle = 0, EndAngle = angle,
+                HWall = circle.HWall, TWall = circle.TWall, Name = circle.Name };
+            var b = new ArcSegment { CX = circle.CX, CY = circle.CY, Radius = circle.Radius, StartAngle = angle, EndAngle = 2 * Math.PI,
+                HWall = circle.HWall, TWall = circle.TWall, Name = circle.Name };
+            return (a, b);
+        }
+        if (seg is ArcSegment arc)
+        {
+            double angle = Math.Atan2(y - arc.CY, x - arc.CX);
+            if (angle < 0) angle += 2 * Math.PI;
+            double radius = Math.Sqrt((x - arc.CX) * (x - arc.CX) + (y - arc.CY) * (y - arc.CY));
+            if (Math.Abs(radius - arc.Radius) > 1.0 || !AngleOnArc(angle, arc.StartAngle, arc.EndAngle, arc.Clockwise)) return (null, null);
+            return (CopyArc(arc, arc.StartAngle, angle), CopyArc(arc, angle, arc.EndAngle));
+        }
+        if (seg is not LineSegment line) return (null, null);
+
+        var points = line.Chain();
+        int bestIndex = -1;
+        double bestT = 0, bestDistance = double.MaxValue;
+        for (int i = 0; i + 1 < points.Length; i++)
+        {
+            double dx = points[i + 1].X - points[i].X, dy = points[i + 1].Y - points[i].Y;
+            double lengthSquared = dx * dx + dy * dy;
+            double t = lengthSquared < 1e-9 ? 0 : Math.Clamp(((x - points[i].X) * dx + (y - points[i].Y) * dy) / lengthSquared, 0, 1);
+            double qx = points[i].X + t * dx - x, qy = points[i].Y + t * dy - y;
+            double distance = Math.Sqrt(qx * qx + qy * qy);
+            if (distance < bestDistance) { bestDistance = distance; bestIndex = i; bestT = t; }
+        }
+        if (bestIndex < 0 || bestDistance > 1.0) return (null, null);
+        double splitX = points[bestIndex].X + bestT * (points[bestIndex + 1].X - points[bestIndex].X);
+        double splitY = points[bestIndex].Y + bestT * (points[bestIndex + 1].Y - points[bestIndex].Y);
+        var left = new LineSegment(line.X1, line.Y1, splitX, splitY) { HWall = line.HWall, TWall = line.TWall, Name = line.Name };
+        var right = new LineSegment(splitX, splitY, line.X2, line.Y2) { HWall = line.HWall, TWall = line.TWall, Name = line.Name };
+        for (int i = 1; i <= bestIndex && i < points.Length - 1; i++) left.Nodes.Add(new WallNode(points[i].X, points[i].Y));
+        for (int i = bestIndex + 1; i < points.Length - 1; i++) right.Nodes.Add(new WallNode(points[i].X, points[i].Y));
+        return (left, right);
+    }
+
+    /// <summary>Trims a target segment at its nearest intersection with a boundary.</summary>
+    /// <param name="boundary">The segment used as the trimming boundary.</param>
+    /// <param name="target">The segment to trim; it must be stored in <see cref="Segments"/>.</param>
+    /// <param name="clickX">The X coordinate selecting the side to remove.</param>
+    /// <param name="clickY">The Y coordinate selecting the side to remove.</param>
+    /// <returns>True if the target was replaced by its retained portion.</returns>
+    public bool Trim(SketchSegment boundary, SketchSegment target, double clickX, double clickY)
+    {
+        if (boundary is null) throw new System.ArgumentNullException(nameof(boundary));
+        if (target is null) throw new System.ArgumentNullException(nameof(target));
+        if (ReferenceEquals(boundary, target)) return false;
+        int index = Segments.IndexOf(target);
+        if (index < 0) return false;
+        var hits = FindChainIntersections(boundary, target);
+        if (hits.Count == 0) return false;
+
+        (double X, double Y) hit = hits[0];
+        double bestHitDistance = double.MaxValue;
+        foreach (var candidate in hits)
+        {
+            double dx = candidate.X - clickX, dy = candidate.Y - clickY;
+            double d = dx * dx + dy * dy;
+            if (d < bestHitDistance) { bestHitDistance = d; hit = candidate; }
+        }
+
+        if (target is CircleSegment circle && hits.Count >= 2)
+        {
+            var first = hits[0]; var second = hits[1];
+            double a1 = Math.Atan2(first.Y - circle.CY, first.X - circle.CX);
+            double a2 = Math.Atan2(second.Y - circle.CY, second.X - circle.CX);
+            var arc1 = new ArcSegment { CX = circle.CX, CY = circle.CY, Radius = circle.Radius, StartAngle = a1, EndAngle = a2,
+                HWall = circle.HWall, TWall = circle.TWall, Name = circle.Name };
+            var arc2 = new ArcSegment { CX = circle.CX, CY = circle.CY, Radius = circle.Radius, StartAngle = a2, EndAngle = a1,
+                HWall = circle.HWall, TWall = circle.TWall, Name = circle.Name };
+            Segments[index] = ChainDistance(arc1, clickX, clickY) > ChainDistance(arc2, clickX, clickY) ? arc1 : arc2;
+            return true;
+        }
+
+        var (left, right) = SplitAt(target, hit.X, hit.Y);
+        if (left is null || right is null) return false;
+        double leftDistance = ChainDistance(left, clickX, clickY), rightDistance = ChainDistance(right, clickX, clickY);
+        Segments[index] = leftDistance < rightDistance ? right : left;
+        return true;
+    }
+
+    /// <summary>Reports whether a segment can be extended; extension is deferred to the next implementation round.</summary>
+    /// <param name="target">The target segment.</param>
+    /// <param name="fromEnd">True to extend the end, false to extend the start.</param>
+    /// <returns>False because extension is not implemented in this round.</returns>
+    public bool Extend(SketchSegment target, bool fromEnd) => false;
+
+    static ArcSegment CopyArc(ArcSegment source, double start, double end) => new()
+    {
+        CX = source.CX, CY = source.CY, Radius = source.Radius, StartAngle = start, EndAngle = end,
+        Clockwise = source.Clockwise, HWall = source.HWall, TWall = source.TWall, Name = source.Name
+    };
+
+    static bool AngleOnArc(double angle, double start, double end, bool clockwise)
+    {
+        if (start < 0) start += 2 * Math.PI;
+        if (end < 0) end += 2 * Math.PI;
+        return !clockwise
+            ? (start <= end ? angle >= start && angle <= end : angle >= start || angle <= end)
+            : (start >= end ? angle <= start && angle >= end : angle <= start || angle >= end);
+    }
+
+    static List<(double X, double Y)> FindChainIntersections(SketchSegment a, SketchSegment b)
+    {
+        var result = new List<(double X, double Y)>();
+        var first = a.Chain(); var second = b.Chain();
+        for (int i = 0; i + 1 < first.Length; i++)
+            for (int j = 0; j + 1 < second.Length; j++)
+                foreach (var point in Intersections.LineLine(first[i].X, first[i].Y, first[i + 1].X, first[i + 1].Y,
+                             second[j].X, second[j].Y, second[j + 1].X, second[j + 1].Y))
+            {
+                bool duplicate = false;
+                foreach (var existing in result)
+                    if (Math.Abs(existing.X - point.X) < 1e-6 && Math.Abs(existing.Y - point.Y) < 1e-6) { duplicate = true; break; }
+                if (!duplicate) result.Add(point);
+            }
+        return result;
+    }
+
+    static double ChainDistance(SketchSegment segment, double x, double y)
+    {
+        var points = segment.Chain();
+        double best = double.MaxValue;
+        for (int i = 0; i + 1 < points.Length; i++)
+        {
+            double dx = points[i + 1].X - points[i].X, dy = points[i + 1].Y - points[i].Y;
+            double lengthSquared = dx * dx + dy * dy;
+            double t = lengthSquared < 1e-9 ? 0 : Math.Clamp(((x - points[i].X) * dx + (y - points[i].Y) * dy) / lengthSquared, 0, 1);
+            double qx = points[i].X + t * dx - x, qy = points[i].Y + t * dy - y;
+            best = Math.Min(best, Math.Sqrt(qx * qx + qy * qy));
+        }
+        return best;
+    }
+
     /// <summary>Finds the nearest eligible geometry feature within the screen-space snap radius.</summary>
     /// <param name="x">Cursor X coordinate in sketch space.</param>
     /// <param name="y">Cursor Y coordinate in sketch space.</param>

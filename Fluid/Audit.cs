@@ -1297,14 +1297,97 @@ public static class Audit
             ok, $"пересекающиеся: {cross.Count} точек, расходящиеся: {apart.Count}");
     }
 
+    // T50 — SplitAt: разрезание линии и дуги в точке даёт два сегмента с правильными концами
+    static void T50()
+    {
+        // Часть A: линия
+        var line = new LineSegment(0, 0, 100, 0);
+        line.Nodes.Add(new WallNode(30, 0));
+        line.Nodes.Add(new WallNode(70, 0));
+        var sk = new Sketch();
+        var (lL, lR) = sk.SplitAt(line, 50, 0);
+        var ll = lL as LineSegment;
+        var lr = lR as LineSegment;
+        bool lineOk = ll is not null && lr is not null
+            && Math.Abs(ll.X2 - 50) < 0.5 && Math.Abs(lr.X1 - 50) < 0.5
+            && Math.Abs(ll.X1) < 0.5 && Math.Abs(lr.X2 - 100) < 0.5
+            && ll.HWall == line.HWall && lr.HWall == line.HWall
+            && ll.Name == line.Name && lr.Name == line.Name;
+        // Узлы: левый сегмент получает узлы до точки разреза, правый — после
+        bool nodesOk = ll is not null && lr is not null
+            && ll.Nodes.Count == 1 && lr.Nodes.Count == 1
+            && Math.Abs(ll.Nodes[0].X - 30) < 0.5 && Math.Abs(lr.Nodes[0].X - 70) < 0.5;
+
+        // Часть B: дуга
+        var arc = new ArcSegment { CX = 0, CY = 0, Radius = 50, StartAngle = 0, EndAngle = Math.PI / 2 };
+        var (aL, aR) = sk.SplitAt(arc, 50, 0); // точка на начале дуги (угол 0)
+        var al = aL as ArcSegment;
+        var ar = aR as ArcSegment;
+        bool arcOk = al is not null && ar is not null
+            && Math.Abs(al.EndAngle) < 0.1 && Math.Abs(ar.StartAngle) < 0.1
+            && Math.Abs(ar.EndAngle - Math.PI / 2) < 0.1
+            && al.HWall == arc.HWall && ar.HWall == arc.HWall;
+
+        Check("T50 SplitAt: линия и дуга",
+            "разрезание даёт два сегмента с правильными концами, HWall/Name наследуются, узлы распределяются",
+            lineOk && nodesOk && arcOk,
+            $"линия: L({N(ll?.X1 ?? -1)}..{N(ll?.X2 ?? -1)}) R({N(lr?.X1 ?? -1)}..{N(lr?.X2 ?? -1)}), узлов L={ll?.Nodes.Count ?? -1}/R={lr?.Nodes.Count ?? -1}; " +
+            $"дуга: L({N(al?.StartAngle ?? -1)}..{N(al?.EndAngle ?? -1)}) R({N(ar?.StartAngle ?? -1)}..{N(ar?.EndAngle ?? -1)})");
+    }
+
+    // T51 — Trim: обрезка линии окружностью и линии линией
+    static void T51()
+    {
+        // Часть A: линия обрезается окружностью
+        var skA = new Sketch();
+        var boundaryA = new CircleSegment { CX = 50, CY = 0, Radius = 30 };
+        var targetA = new LineSegment(-10, 0, 110, 0);
+        skA.Segments.Add(boundaryA); skA.Segments.Add(targetA);
+        int segsBeforeA = skA.Segments.Count;
+        bool trimA = skA.Trim(boundaryA, targetA, 90, 0); // клик справа от пересечения -> удалить правую часть
+        var remainingA = skA.Segments.Count > 1 ? skA.Segments[1] as LineSegment : null;
+        bool lineTrimOk = trimA && remainingA is not null
+            && Math.Abs(remainingA.X1 - (-10)) < 1 && Math.Abs(remainingA.X2 - 80) < 1;
+
+        // Часть B: линия обрезается линией
+        var skB = new Sketch();
+        var boundaryB = new LineSegment(50, -20, 50, 20);
+        var targetB = new LineSegment(0, 0, 100, 0);
+        skB.Segments.Add(boundaryB); skB.Segments.Add(targetB);
+        bool trimB = skB.Trim(boundaryB, targetB, 75, 0); // клик справа -> удалить правую часть
+        var remainingB = skB.Segments.Count >= 2 ? skB.Segments[1] as LineSegment : null;
+        bool lineLineOk = trimB && remainingB is not null
+            && Math.Abs(remainingB.X1) < 1 && Math.Abs(remainingB.X2 - 50) < 1;
+
+        Check("T51 Trim: линия об окружность и линия об линию",
+            "после обрезки остаётся часть сегмента со стороны, противоположной клику; граница не изменена",
+            lineTrimOk && lineLineOk,
+            $"линия/окружность: trim={trimA}, segments={skA.Segments.Count}/{segsBeforeA}, осталось ({N(remainingA?.X1 ?? -1)}..{N(remainingA?.X2 ?? -1)}); " +
+            $"линия/линия: trim={trimB}, осталось ({N(remainingB?.X1 ?? -1)}..{N(remainingB?.X2 ?? -1)})");
+    }
+
+    // T52 — Extend: заглушка возвращает false и не меняет геометрию
+    static void T52()
+    {
+        var sk = new Sketch();
+        var line = new LineSegment(0, 0, 50, 0);
+        sk.Segments.Add(line);
+        double xBefore = line.X2;
+        bool result = sk.Extend(line, true);
+        bool ok = !result && Math.Abs(line.X2 - xBefore) < 1e-9;
+        Check("T52 Extend (заглушка)",
+            "extend пока не реализован: возвращает false, геометрия не изменена",
+            ok, $"extend={result}, X2 до={N(xBefore)}, после={N(line.X2)}");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 29 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 33 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32), ("T33", T33), ("T34", T34), ("T35", T35), ("T36", T36), ("T37", T37), ("T38", T38), ("T39", T39), ("T40", T40), ("T41", T41), ("T42", T42), ("T43", T43), ("T44", T44), ("T45", T45), ("T46", T46), ("T47", T47), ("T48", T48), ("T49", T49) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32), ("T33", T33), ("T34", T34), ("T35", T35), ("T36", T36), ("T37", T37), ("T38", T38), ("T39", T39), ("T40", T40), ("T41", T41), ("T42", T42), ("T43", T43), ("T44", T44), ("T45", T45), ("T46", T46), ("T47", T47), ("T48", T48), ("T49", T49), ("T50", T50), ("T51", T51), ("T52", T52) };
         foreach (var t in tests)
         {
             try { t.Run(); }
