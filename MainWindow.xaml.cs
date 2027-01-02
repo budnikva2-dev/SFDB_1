@@ -111,10 +111,10 @@ public partial class MainWindow : Window
 
     void DeleteActiveNode()
     {
-        if (activeLine is null || activeNode < 0 || activeNode >= activeLine.Nodes.Count)
+        if (!NodeEdit.CanDeleteNode(activeLine, activeNode))
         { NodeHint("промежуточный узел не выбран"); return; }
         var l = activeLine;
-        l.Nodes.RemoveAt(activeNode);
+        NodeEdit.Remove(l, activeNode);
         activeNode = -1; dragLine = null; dragIndex = -1;
         RebuildLineView(l); RebuildNodeLayer();
         InvalidateResults("Узел удалён, стенка спрямлена");
@@ -123,9 +123,9 @@ public partial class MainWindow : Window
 
     void CycleWall()
     {
-        if (sketch.Lines.Count == 0) { Status.Foreground = Brushes.Orange; Status.Text = "Стенок нет"; return; }
-        int i = activeLine is null ? -1 : sketch.Lines.IndexOf(activeLine);
-        activeLine = sketch.Lines[(i + 1) % sketch.Lines.Count];
+        var next = NodeEdit.NextWall(sketch, activeLine);
+        if (next is null) { Status.Foreground = Brushes.Orange; Status.Text = "Стенок нет"; return; }
+        activeLine = next;
         activeNode = activeLine.Nodes.Count > 0 ? 0 : -1;
         RebuildNodeLayer();
         NodeHint("Insert — новый узел, Tab — следующий узел, стрелки — двигать");
@@ -136,7 +136,7 @@ public partial class MainWindow : Window
         if (activeLine is null) { CycleWall(); return; }
         if (activeLine.Nodes.Count == 0)
         { NodeHint("узлов нет — Insert создаёт узел в середине длинного отрезка"); return; }
-        activeNode = (activeNode + 1) % activeLine.Nodes.Count;
+        activeNode = NodeEdit.NextNode(activeLine, activeNode);
         RebuildNodeLayer();
         NodeHint("стрелки — двигать, ПКМ — удалить");
     }
@@ -145,9 +145,7 @@ public partial class MainWindow : Window
     {
         if (activeLine is null) CycleWall();
         if (activeLine is null) return;
-        int seg = activeLine.LongestSegmentIndex();
-        activeLine.InsertNodeMid(seg);
-        activeNode = seg;
+        activeNode = NodeEdit.InsertMid(activeLine);
         RebuildLineView(activeLine); RebuildNodeLayer();
         InvalidateResults("Узел добавлен");
         NodeHint("результаты сброшены · стрелки — двигать, ПКМ — удалить");
@@ -155,10 +153,8 @@ public partial class MainWindow : Window
 
     void MoveActiveNode(double dx, double dy)
     {
-        if (activeLine is null || activeNode < 0 || activeNode >= activeLine.Nodes.Count)
+        if (!NodeEdit.Move(activeLine!, activeNode, dx, dy))
         { NodeHint("узел не выбран — Tab выбирает узел"); return; }
-        var n = activeLine.Nodes[activeNode];
-        n.X += dx; n.Y += dy;
         RebuildLineView(activeLine); RebuildNodeLayer();
         InvalidateResults("Узел перемещён");
         NodeHint("результаты сброшены · стрелки — двигать, ПКМ — удалить");
@@ -423,7 +419,7 @@ public partial class MainWindow : Window
             { BeginNodeDrag(activeLine, wpick.Index); return; }
             if (wpick.Kind == PickKind.Wall && ReferenceEquals(wpick.Line, activeLine))
             {
-                int idx = activeLine.InsertNodeNear(world.X, world.Y, zoom);
+                int idx = NodeEdit.InsertAt(activeLine, world.X, world.Y, zoom);
                 if (idx >= 0)
                 {
                     RebuildLineView(activeLine);
@@ -977,8 +973,12 @@ public partial class MainWindow : Window
             RebuildNodeLayer();
             return;
         }
-        // Delete already means Undo in this window; keep that existing binding unchanged.
-        if (e.Key == Key.Delete) { Undo_Click(sender, e); return; }
+        if (e.Key == Key.Delete)
+        {
+            if (NodeEdit.CanDeleteNode(activeLine, activeNode)) DeleteActiveNode();
+            else Undo_Click(sender, e);
+            e.Handled = true; return;
+        }
         if (!GeometryEditable)
         {
             if (e.Key is Key.W or Key.Tab or Key.Insert or Key.Left or Key.Right or Key.Up or Key.Down)

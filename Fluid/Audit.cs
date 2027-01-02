@@ -806,14 +806,71 @@ public static class Audit
             $"ошибки {ea ?? "нет"}/{eb ?? "нет"}/{ec ?? "нет"}; изменено ячеек {diff} (ожидается >0); расхождение с прямыми {diff2} (0); замкнут {closed}");
     }
 
+    // T26 — сценарий клавиш проигрывается командами модели: W,Insert,5×Up,Shift+Up,Insert,Tab,Delete
+    static void T26()
+    {
+        var sk = new Sketch();
+        sk.Lines.Add(new LineSeg(0, 0, 200, 0));
+        sk.Lines.Add(new LineSeg(200, 0, 200, 200));
+        sk.Lines.Add(new LineSeg(200, 200, 0, 200));
+        sk.Lines.Add(new LineSeg(0, 200, 0, 0));
+        string? e0 = sk.Rasterize(-40, -200, 90, 110, 4, out var s0, out _, out _);
+        var w = NodeEdit.NextWall(sk, null);                       // W
+        int i1 = NodeEdit.InsertMid(w!);                           // Insert -> (100,0)
+        double x1 = w!.Nodes[i1].X, y1 = w.Nodes[i1].Y;
+        for (int k = 0; k < 5; k++) NodeEdit.Move(w, i1, 0, -10);   // 5×Up, шаг 10
+        double yAfter5 = w.Nodes[i1].Y;
+        NodeEdit.Move(w, i1, 0, -100);                             // Shift+Up
+        double yAfterShift = w.Nodes[i1].Y;
+        int i2 = NodeEdit.InsertMid(w);                            // Insert -> (50,-75)
+        int iT = NodeEdit.NextNode(w, i2);                         // Tab
+        bool del = NodeEdit.Remove(w, iT);                         // Delete
+        bool closed = sk.IsClosed();
+        string? e1 = sk.Rasterize(-40, -200, 90, 110, 4, out var s1, out _, out _);
+        int diff = 0;
+        if (e0 is null && e1 is null) for (int k = 0; k < s0.Length; k++) if (s0[k] != s1[k]) diff++;
+        bool ok = ReferenceEquals(w, sk.Lines[0]) && i1 == 0 && x1 == 100 && y1 == 0
+               && yAfter5 == -50 && yAfterShift == -150 && i2 == 0 && iT == 1 && del
+               && w.Nodes.Count == 1 && w.Nodes[0].X == 50 && w.Nodes[0].Y == -75
+               && w.Chain().Length == 3 && closed && diff > 0 && e0 is null && e1 is null;
+        Check("T26 сценарий клавиш командами модели",
+            "W выбирает стенку, Insert ставит узел в середину длинного отрезка, стрелки двигают, Tab переключает, Delete удаляет; контур замкнут, растеризация изменилась",
+            ok,
+            $"узел1 ({N(x1)};{N(y1)}), после 5×Up Y={N(yAfter5)}, после Shift+Up Y={N(yAfterShift)}; второй индекс {i2}, Tab->{iT}, удалён {del}; осталось узлов {w.Nodes.Count} ({N(w.Nodes[0].X)};{N(w.Nodes[0].Y)}); точек цепочки {w.Chain().Length}; замкнут {closed}; изменено ячеек {diff}");
+    }
+
+    // T27 — удаление/сдвиг разрешены только промежуточному узлу; стык неприкосновенен
+    static void T27()
+    {
+        var l = new LineSeg(0, 0, 200, 0);
+        l.Nodes.Add(new WallNode(100, -40));
+        bool noLine = NodeEdit.CanDeleteNode(null, 0);
+        bool neg = NodeEdit.CanDeleteNode(l, -1);
+        bool over = NodeEdit.CanDeleteNode(l, 1);
+        bool good = NodeEdit.CanDeleteNode(l, 0);
+        bool moveBad = NodeEdit.Move(l, 5, 10, 10);
+        bool moveGood = NodeEdit.Move(l, 0, 10, 0);
+        double xAfter = l.Nodes[0].X;
+        bool rmBad = NodeEdit.Remove(l, 7);
+        bool rmGood = NodeEdit.Remove(l, 0);
+        int empty = NodeEdit.NextNode(l, 0);
+        bool ok = !noLine && !neg && !over && good && !moveBad && moveGood && xAfter == 110
+               && !rmBad && rmGood && l.Nodes.Count == 0 && empty == -1
+               && l.X1 == 0 && l.X2 == 200;
+        Check("T27 guards правки узлов",
+            "стык (концы линии) не удаляется и не двигается; вне границ — отказ; концы линии не изменились",
+            ok,
+            $"null {noLine}, idx-1 {neg}, idx1 {over}, idx0 {good}; Move(5) {moveBad}, Move(0) {moveGood} X={N(xAfter)}; Remove(7) {rmBad}, Remove(0) {rmGood}; узлов {l.Nodes.Count}; NextNode пустого {empty}; концы {N(l.X1)}..{N(l.X2)}");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 19 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 20 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27) };
         foreach (var t in tests)
         {
             try { t.Run(); }

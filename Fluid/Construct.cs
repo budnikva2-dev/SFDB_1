@@ -436,3 +436,55 @@ public class Sketch
         return true;
     }
 }
+
+/// <summary>
+/// Команды правки узлов. Решения принимает модель, окно только вызывает и перерисовывает.
+/// Поэтому сценарий клавиш/мыши проверяется без окна и без ввода (audit T26).
+/// Стыки (концы стенок) не перемещаются и не удаляются — решение владельца.
+/// </summary>
+public static class NodeEdit
+{
+    /// <summary>Узел можно удалить: только промежуточный, индекс в границах списка.</summary>
+    public static bool CanDeleteNode(LineSeg? l, int idx)
+        => l is not null && idx >= 0 && idx < l.Nodes.Count;
+
+    /// <summary>Вставить узел в проекцию курсора на ближайший подотрезок. -1 — отказ (вне радиуса).</summary>
+    public static int InsertAt(LineSeg l, double x, double y, double zoom)
+        => l.InsertNodeNear(x, y, zoom);
+
+    /// <summary>Вставить узел в середину самого длинного подотрезка; возвращает индекс.</summary>
+    public static int InsertMid(LineSeg l)
+    {
+        int seg = l.LongestSegmentIndex();
+        l.InsertNodeMid(seg);
+        return seg;
+    }
+
+    /// <summary>Сдвинуть узел. false — индекс вне границ (стык сдвинуть нельзя).</summary>
+    public static bool Move(LineSeg l, int idx, double dx, double dy)
+    {
+        if (!CanDeleteNode(l, idx)) return false;
+        l.Nodes[idx].X += dx; l.Nodes[idx].Y += dy;
+        return true;
+    }
+
+    /// <summary>Удалить промежуточный узел; стенка спрямляется через соседей.</summary>
+    public static bool Remove(LineSeg l, int idx)
+    {
+        if (!CanDeleteNode(l, idx)) return false;
+        l.Nodes.RemoveAt(idx);
+        return true;
+    }
+
+    /// <summary>Следующая стенка по кругу; null — стенок нет.</summary>
+    public static LineSeg? NextWall(Sketch sk, LineSeg? cur)
+    {
+        if (sk.Lines.Count == 0) return null;
+        int i = cur is null ? -1 : sk.Lines.IndexOf(cur);
+        return sk.Lines[(i + 1) % sk.Lines.Count];
+    }
+
+    /// <summary>Следующий узел по кругу; -1 — узлов нет.</summary>
+    public static int NextNode(LineSeg l, int cur)
+        => l.Nodes.Count == 0 ? -1 : (cur + 1) % l.Nodes.Count;
+}

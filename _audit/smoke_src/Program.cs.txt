@@ -8,15 +8,17 @@ void Check(bool cond, string msg)
 void Run(FluidSolver s, double seconds, int stepLimit = 2000)
 {
  double deficit = 0;
+ double t0 = s.SimTime;
  int it = 0;
  for (; it < stepLimit && s.SimTime < seconds; it++)
  {
   s.StepAdaptive(0.004, 24);
   deficit += s.TimeDeficit;
  }
- // H10: экзамен не должен молча сравнивать состояния на разном физическом времени
+ double adv = s.SimTime - t0;
+ double req = it * 0.004;
  if (s.SimTime < seconds - 1e-9 || deficit > 1e-9)
-  Console.WriteLine($" TIME: цель {seconds:F3} с, достигнуто {s.SimTime:F3} с, шагов {it}, дефицит подшагов {deficit:F4} с, эффективность {100.0 * s.SimTime / Math.Max(1e-9, s.SimTime + deficit):F1}%, MaxSpeed {s.MaxSpeed:F2} м/с, MaxMach {s.MaxMach:F3}, c_min {s.MinSoundSpeed:F1} м/с, сетка {s.W}x{s.H}, Dx {s.Dx:F3} м");
+  Console.WriteLine($" TIME: цель {seconds:F3} с, достигнуто {s.SimTime:F3} с, шагов {it}, пройдено за отрезок {adv:F4} с из {req:F4} с, дефицит подшагов {deficit:F4} с, эффективность {100.0 * adv / Math.Max(1e-9, req):F1}%, MaxSpeed {s.MaxSpeed:F2} м/с, MaxMach {s.MaxMach:F3}, c_min {s.MinSoundSpeed:F1} м/с, сетка {s.W}x{s.H}, Dx {s.Dx:F3} м");
  if (s.MaxMach > Thermo.MachWarn)
   Console.WriteLine($" MACH: режим вне области применимости модели (Ma={s.MaxMach:F3} > {Thermo.MachWarn:F2}): сжимаемость не учитывается, результаты справочные");
 }
