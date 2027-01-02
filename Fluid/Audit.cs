@@ -910,17 +910,85 @@ public static class Audit
             "контраст плитки к тёмной и светлой панели >= 3; янтарь/канал/узел >= 3; доля глифа 0.18..0.45",
             cDark >= 3 && cLight >= 3 && cAmber >= 3 && cDuct >= 3 && cNode >= 3
             && g16 >= 0.18 && g16 <= 0.45 && g256 >= 0.18 && g256 <= 0.45,
-            $"плитка/тёмная {N(cDark)}, плитка/светлая {N(cLight)}, янтарь/плитка {N(cAmber)}, канал/плитка {N(cDuct)}, узел/канал {N(cNode)}; доля глифа 16px={N(g16)}, 256px={N(g256)} (ожидается ≈0.2114)");
+            $"плитка/тёмная {N(cDark)}, плитка/светлая {N(cLight)}, янтарь/плитка {N(cAmber)}, канал/плитка {N(cDuct)}, узел/канал {N(cNode)}; доля глифа 16px={N(g16)}, 256px={N(g256)} (аналитика 0.3837 = канал с круглыми торцами 18615.6 / скруглённая плитка 48514.1)");
+    }
+
+    // T30 — junction welding moves all converging endpoints together and preserves a closed contour and wall properties.
+    static void T30()
+    {
+        var sk = new Sketch();
+        sk.Lines.Add(new LineSeg(0, 0, 200, 0) { HWall = 12.5, TWall = 150, Name = "Горячая" });
+        sk.Lines.Add(new LineSeg(200, 0, 200, 200) { HWall = 0.1, TWall = 20 });
+        sk.Lines.Add(new LineSeg(200, 200, 0, 200));
+        sk.Lines.Add(new LineSeg(0, 200, 0, 0));
+        int jBefore = NodeEdit.JunctionPoints(sk).Count;
+        string? e0 = sk.Rasterize(-60, -100, 90, 90, 4, out var s0, out _, out _);
+        var g = NodeEdit.WeldGroup(sk, 200, 0);
+        bool moved = NodeEdit.TryMoveWeld(sk, g, 40, -40);
+        bool closed = sk.IsClosed();
+        int jAfter = NodeEdit.JunctionPoints(sk).Count;
+        var nxt = NodeEdit.NextJunction(sk, 240, -40, true);
+        string? e1 = sk.Rasterize(-60, -100, 90, 90, 4, out var s1, out _, out _);
+        int diff = 0;
+        if (e0 is null && e1 is null) for (int k = 0; k < s0.Length; k++) if (s0[k] != s1[k]) diff++;
+        var l0 = sk.Lines[0]; var l1 = sk.Lines[1];
+        bool ok = g.Count == 2 && moved && closed && diff > 0 && jBefore == 4 && jAfter == 4
+               && !double.IsNaN(nxt.x) && (nxt.x != 240 || nxt.y != -40)
+               && l0.X2 == 240 && l0.Y2 == -40 && l1.X1 == 240 && l1.Y1 == -40
+               && l0.HWall == 12.5 && l0.TWall == 150 && l0.Name == "Горячая"
+               && l1.HWall == 0.1 && l1.TWall == 20
+               && l0.X1 == 0 && l0.Y1 == 0 && l1.X2 == 200 && l1.Y2 == 200;
+        Check("T30 сварка стыка",
+            "сходящиеся концы двигаются вместе, контур замкнут, характеристики каждой стенки сохранены, растеризация изменилась",
+            ok,
+            $"концов в группе {g.Count} (2), сдвиг {moved}, замкнут {closed}; угол ({N(l0.X2)};{N(l0.Y2)}) и ({N(l1.X1)};{N(l1.Y1)}); h/T стенки1 {N(l0.HWall)}/{N(l0.TWall)} имя '{l0.Name}', стенки2 {N(l1.HWall)}/{N(l1.TWall)}; стыков {jBefore}->{jAfter} (4), следующий ({N(nxt.x)};{N(nxt.y)}); изменено ячеек {diff} (ожидается 604)");
+    }
+
+    // T31 — a T-junction move that would open the contour is rejected and rolled back.
+    static void T31()
+    {
+        var sk = new Sketch();
+        sk.Lines.Add(new LineSeg(0, 0, 200, 0));
+        sk.Lines.Add(new LineSeg(200, 0, 200, 200));
+        sk.Lines.Add(new LineSeg(200, 200, 0, 200));
+        sk.Lines.Add(new LineSeg(0, 200, 0, 0));
+        var part = new LineSeg(100, 0, 100, 200);   // The partition endpoints lie on the middle of other walls.
+        sk.Lines.Add(part);
+        bool closedBefore = sk.IsClosed();
+        var g = NodeEdit.WeldGroup(sk, 100, 0);
+        bool moved = NodeEdit.TryMoveWeld(sk, g, 0, -20);
+        bool closedAfter = sk.IsClosed();
+        bool empty = NodeEdit.TryMoveWeld(sk, new List<(LineSeg, bool)>(), 5, 5);
+        bool ok = closedBefore && g.Count == 1 && !moved && closedAfter
+               && part.X1 == 100 && part.Y1 == 0 && part.X2 == 100 && part.Y2 == 200 && !empty;
+        Check("T31 Т-образный стык не рвёт контур",
+            "сдвиг конца, опирающегося на середину чужой стенки, откатывается; координаты и замкнутость не изменились; пустая группа — отказ",
+            ok,
+            $"замкнут до {closedBefore}, после {closedAfter}; концов в группе {g.Count} (1), сдвиг принят {moved} (False); конец перегородки ({N(part.X1)};{N(part.Y1)}), пустая группа {empty} (False)");
+    }
+
+    // T32 — the icon generator produces identical bytes across consecutive runs.
+    static void T32()
+    {
+        byte[] a = SFDB_1.IconArt.BuildIco();
+        byte[] b = SFDB_1.IconArt.BuildIco();
+        int bad = 0;
+        bool ok = a.Length == b.Length && a.Length == 28276;
+        if (a.Length == b.Length) for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) bad++;
+        ok = ok && bad == 0;
+        Check("T32 детерминизм генератора иконки",
+            "два прогона BuildIco дают побайтово одинаковый файл длиной 28276 байт (7 записей)",
+            ok, $"длина {a.Length}/{b.Length} (28276), различающихся байт {bad}");
     }
 
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 21 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 22 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32) };
         foreach (var t in tests)
         {
             try { t.Run(); }

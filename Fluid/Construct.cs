@@ -487,4 +487,93 @@ public static class NodeEdit
     /// <summary>Следующий узел по кругу; -1 — узлов нет.</summary>
     public static int NextNode(LineSeg l, int cur)
         => l.Nodes.Count == 0 ? -1 : (cur + 1) % l.Nodes.Count;
+
+    /// <summary>Finds wall endpoints that converge near the specified point. Intermediate nodes are excluded because they are edited through Insert, Move, and Remove.</summary>
+    /// <param name="sk">The sketch whose wall endpoints are searched.</param>
+    /// <param name="x">The world-space X coordinate of the junction.</param>
+    /// <param name="y">The world-space Y coordinate of the junction.</param>
+    /// <param name="tol">The maximum endpoint distance from the junction.</param>
+    /// <returns>The matching line endpoints and whether each match is a start endpoint.</returns>
+    /// <exception cref="NullReferenceException"><paramref name="sk"/> is null.</exception>
+    public static List<(LineSeg line, bool isStart)> WeldGroup(Sketch sk, double x, double y, double tol = 1.5)
+    {
+        var g = new List<(LineSeg line, bool isStart)>();
+        foreach (var l in sk.Lines)
+        {
+            if (DistW(l.X1, l.Y1, x, y) <= tol) g.Add((l, true));
+            if (DistW(l.X2, l.Y2, x, y) <= tol) g.Add((l, false));
+        }
+        return g;
+    }
+
+    /// <summary>Moves all converging endpoints together and rolls the move back if the sketch would become open.</summary>
+    /// <param name="sk">The sketch whose endpoints are moved.</param>
+    /// <param name="group">The endpoints that form the junction.</param>
+    /// <param name="dx">The world-space X displacement.</param>
+    /// <param name="dy">The world-space Y displacement.</param>
+    /// <returns><see langword="true"/> if the move is accepted; otherwise, <see langword="false"/>.</returns>
+    /// <exception cref="NullReferenceException"><paramref name="sk"/> is null.</exception>
+    public static bool TryMoveWeld(Sketch sk, List<(LineSeg line, bool isStart)> group, double dx, double dy)
+    {
+        if (group is null || group.Count == 0) return false;
+        if (dx == 0 && dy == 0) return true;
+        var save = new (double x, double y)[group.Count];
+        for (int i = 0; i < group.Count; i++)
+        {
+            var (l, s) = group[i];
+            save[i] = s ? (l.X1, l.Y1) : (l.X2, l.Y2);
+        }
+        for (int i = 0; i < group.Count; i++)
+        {
+            var (l, s) = group[i];
+            if (s) { l.X1 = save[i].x + dx; l.Y1 = save[i].y + dy; }
+            else { l.X2 = save[i].x + dx; l.Y2 = save[i].y + dy; }
+        }
+        if (sk.IsClosed()) return true;
+        for (int i = 0; i < group.Count; i++)
+        {
+            var (l, s) = group[i];
+            if (s) { l.X1 = save[i].x; l.Y1 = save[i].y; }
+            else { l.X2 = save[i].x; l.Y2 = save[i].y; }
+        }
+        return false;
+    }
+
+    /// <summary>Returns unique wall endpoints in the order in which their walls appear in the sketch.</summary>
+    /// <param name="sk">The sketch whose wall endpoints are enumerated.</param>
+    /// <returns>The unique junction coordinates.</returns>
+    /// <exception cref="NullReferenceException"><paramref name="sk"/> is null.</exception>
+    public static List<(double x, double y)> JunctionPoints(Sketch sk)
+    {
+        var pts = new List<(double x, double y)>();
+        foreach (var l in sk.Lines) { AddUnique(pts, l.X1, l.Y1); AddUnique(pts, l.X2, l.Y2); }
+        return pts;
+    }
+
+    /// <summary>Returns the next junction in cyclic order, or <see cref="double.NaN"/> coordinates when none exist.</summary>
+    /// <param name="sk">The sketch whose junctions are enumerated.</param>
+    /// <param name="cx">The current junction's world-space X coordinate.</param>
+    /// <param name="cy">The current junction's world-space Y coordinate.</param>
+    /// <param name="hasCur">Whether the current coordinates identify a junction to advance from.</param>
+    /// <returns>The next junction coordinates, or (<see cref="double.NaN"/>, <see cref="double.NaN"/>) if there are no junctions.</returns>
+    /// <exception cref="NullReferenceException"><paramref name="sk"/> is null.</exception>
+    public static (double x, double y) NextJunction(Sketch sk, double cx, double cy, bool hasCur)
+    {
+        var pts = JunctionPoints(sk);
+        if (pts.Count == 0) return (double.NaN, double.NaN);
+        int cur = -1;
+        if (hasCur)
+            for (int i = 0; i < pts.Count; i++)
+                if (Math.Abs(pts[i].x - cx) < 1.5 && Math.Abs(pts[i].y - cy) < 1.5) { cur = i; break; }
+        return pts[(cur + 1) % pts.Count];
+    }
+
+    static void AddUnique(List<(double x, double y)> pts, double x, double y)
+    {
+        foreach (var q in pts) if (Math.Abs(q.x - x) < 1.5 && Math.Abs(q.y - y) < 1.5) return;
+        pts.Add((x, y));
+    }
+
+    static double DistW(double ax, double ay, double bx, double by)
+    { double dx = ax - bx, dy = ay - by; return Math.Sqrt(dx * dx + dy * dy); }
 }

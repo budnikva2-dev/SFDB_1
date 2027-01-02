@@ -57,8 +57,15 @@ public partial class MainWindow : Window
     // Правка узлов (круг 19). Активная стенка/узел; перетаскивание не трогает решатель.
     LineSeg? activeLine; int activeNode = -1;
     LineSeg? dragLine; int dragIndex = -1;
+    List<(LineSeg line, bool isStart)>? weldGroup;
+    bool weldDragging;
+    Point weldPrev;
 
-    void ClearNodeEdit() { activeLine = null; activeNode = -1; dragLine = null; dragIndex = -1; }
+    void ClearNodeEdit()
+    {
+        activeLine = null; activeNode = -1; dragLine = null; dragIndex = -1;
+        weldGroup = null; weldDragging = false;
+    }
 
     void NodeHint(string action)
     {
@@ -107,6 +114,63 @@ public partial class MainWindow : Window
         RebuildLineView(l); RebuildNodeLayer();
         InvalidateResults("Геометрия стенки изменена");
         NodeHint("нажмите ▶ ПУСК для расчёта на новой геометрии");
+    }
+
+    void BeginWeldDrag(double x, double y)
+    {
+        var g = NodeEdit.WeldGroup(sketch, x, y);
+        if (g.Count == 0) return;
+        weldGroup = g; weldDragging = true; weldPrev = new Point(x, y);
+        activeLine = null; activeNode = -1; dragLine = null; dragIndex = -1;
+        RebuildNodeLayer();
+        Status.Foreground = Brushes.LightGreen;
+        Status.Text = $"Стык: {g.Count} концов стенок двигаются разом · ЛКМ — тянуть, J — следующий стык, стрелки — двигать";
+    }
+
+    void FinishWeldDrag()
+    {
+        if (weldGroup is null) { weldDragging = false; return; }
+        var g = weldGroup;
+        weldDragging = false;
+        foreach (var (l, _) in g) RebuildLineView(l);
+        RebuildNodeLayer();
+        InvalidateResults("Стык перемещён, контур замкнут");
+    }
+
+    void MoveActiveOrWeld(double dx, double dy)
+    {
+        if (weldGroup is not null)
+        {
+            if (!NodeEdit.TryMoveWeld(sketch, weldGroup, dx, dy))
+            {
+                weldGroup = null; weldDragging = false; RebuildNodeLayer();
+                Status.Foreground = Brushes.Orange;
+                Status.Text = "Стык не сдвинуть: он опирается на середину другой стенки — контур разомкнулся бы. Правьте промежуточные узлы";
+                return;
+            }
+            foreach (var (l, _) in weldGroup) RebuildLineView(l);
+            RebuildNodeLayer();
+            InvalidateResults("Стык перемещён, контур замкнут");
+            Status.Foreground = Brushes.LightGreen;
+            Status.Text = $"Стык: {weldGroup.Count} концов · стрелки — двигать, J — следующий стык · нажмите ▶ ПУСК для расчёта";
+            return;
+        }
+        MoveActiveNode(dx, dy);
+    }
+
+    void CycleWeld()
+    {
+        bool has = weldGroup is not null && weldGroup.Count > 0;
+        double cx = 0, cy = 0;
+        if (has)
+        {
+            var (l0, s0) = weldGroup![0];
+            cx = s0 ? l0.X1 : l0.X2; cy = s0 ? l0.Y1 : l0.Y2;
+        }
+        var p = NodeEdit.NextJunction(sketch, cx, cy, has);
+        if (double.IsNaN(p.x)) { Status.Foreground = Brushes.Orange; Status.Text = "Стенок нет"; return; }
+        BeginWeldDrag(p.x, p.y);
+        weldDragging = false;
     }
 
     void DeleteActiveNode()
@@ -409,11 +473,19 @@ public partial class MainWindow : Window
             }
             if (wpick.Kind == PickKind.Junction)
             {
-                Status.Foreground = Brushes.Orange;
-                Status.Text = "Это стык стенок — он не перемещается и не удаляется; правьте промежуточные узлы";
+                // The model rolls back a junction move if it would open the contour.
+                BeginWeldDrag(world.X, world.Y);
                 return;
             }
             ClearNodeEdit(); RebuildNodeLayer();
+            return;
+        }
+        if (weldGroup is not null)
+        {
+            if (wpick.Kind == PickKind.Junction) { BeginWeldDrag(world.X, world.Y); return; }
+            weldGroup = null; weldDragging = false; RebuildNodeLayer();
+            Status.Foreground = Brushes.Orange;
+            Status.Text = "Правка стыка снята — клик был вне стыка";
             return;
         }
         if (activeLine is not null)
@@ -646,6 +718,7 @@ public partial class MainWindow : Window
     void Field_LeftUp(object sender, MouseButtonEventArgs e)
     {
         if (!EnterConstructorIfAllowed()) return;
+        if (weldDragging) { FinishWeldDrag(); return; }
         if (dragLine is not null) { FinishNodeDrag(); return; }
         if (gateStart is { } gs && gatePreview is not null)
         {
@@ -704,6 +777,25 @@ public partial class MainWindow : Window
             ApplyTransform(); prevScreen = screen; return;
         }
         prevScreen = screen;
+
+        if (weldDragging && weldGroup is not null)
+        {
+            if (e.LeftButton != MouseButtonState.Pressed) { FinishWeldDrag(); return; }
+            double dx = world.X - weldPrev.X, dy = world.Y - weldPrev.Y;
+            weldPrev = world;
+            if (!NodeEdit.TryMoveWeld(sketch, weldGroup, dx, dy))
+            {
+                weldGroup = null; weldDragging = false; RebuildNodeLayer();
+                Status.Foreground = Brushes.Orange;
+                Status.Text = "Стык не сдвинуть: он опирается на середину другой стенки — контур разомкнулся бы";
+                return;
+            }
+            foreach (var (l, _) in weldGroup) RebuildLineView(l);
+            RebuildNodeLayer();
+            Status.Foreground = Brushes.LightGreen;
+            Status.Text = $"Стык: {weldGroup.Count} концов · отпустите ЛКМ — геометрия применится, расчёт останется остановленным";
+            return;
+        }
 
         if (dragLine is not null)
         {
@@ -978,13 +1070,18 @@ public partial class MainWindow : Window
         }
         if (e.Key == Key.Delete)
         {
-            if (NodeEdit.CanDeleteNode(activeLine, activeNode)) DeleteActiveNode();
+            if (weldGroup is not null)
+            {
+                Status.Foreground = Brushes.Orange;
+                Status.Text = "Это стык стенок — он не удаляется. Удалите стенку ластиком или правьте её промежуточные узлы";
+            }
+            else if (NodeEdit.CanDeleteNode(activeLine, activeNode)) DeleteActiveNode();
             else Undo_Click(sender, e);
             e.Handled = true; return;
         }
         if (!GeometryEditable)
         {
-            if (e.Key is Key.W or Key.Tab or Key.Insert or Key.Left or Key.Right or Key.Up or Key.Down)
+            if (e.Key is Key.W or Key.J or Key.Tab or Key.Insert or Key.Delete or Key.Left or Key.Right or Key.Up or Key.Down)
             { EnterConstructorIfAllowed(); e.Handled = true; }
             return;
         }
@@ -993,12 +1090,13 @@ public partial class MainWindow : Window
         switch (e.Key)
         {
             case Key.W: CycleWall(); e.Handled = true; return;
+            case Key.J: CycleWeld(); e.Handled = true; return;
             case Key.Tab: CycleNode(); e.Handled = true; return;
             case Key.Insert: InsertNodeByKey(); e.Handled = true; return;
-            case Key.Left: MoveActiveNode(-step, 0); e.Handled = true; return;
-            case Key.Right: MoveActiveNode(step, 0); e.Handled = true; return;
-            case Key.Up: MoveActiveNode(0, -step); e.Handled = true; return;
-            case Key.Down: MoveActiveNode(0, step); e.Handled = true; return;
+            case Key.Left: MoveActiveOrWeld(-step, 0); e.Handled = true; return;
+            case Key.Right: MoveActiveOrWeld(step, 0); e.Handled = true; return;
+            case Key.Up: MoveActiveOrWeld(0, -step); e.Handled = true; return;
+            case Key.Down: MoveActiveOrWeld(0, step); e.Handled = true; return;
         }
     }
 
