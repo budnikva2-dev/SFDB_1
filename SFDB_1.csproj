@@ -17,4 +17,11 @@
     <None Remove="_audit\**" />
     <EmbeddedResource Remove="_audit\**" />
   </ItemGroup>
+  <PropertyGroup>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Remove="Assets\app.ico" />
+    <Resource Include="Assets\app.ico" />
+  </ItemGroup>
 </Project>

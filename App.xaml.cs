@@ -21,6 +21,19 @@ public partial class App : Application
             Environment.Exit(0);
             return;
         }
+        if (e.Args.Length > 0 && e.Args[0] == "--icon")
+        {
+            if (e.Args.Length < 2) { Environment.Exit(2); return; }
+            string iconOut = e.Args.Length > 2 ? e.Args[2]
+                : Path.Combine(AppContext.BaseDirectory, "icon_report.txt");
+            string iconText;
+            int code = 0;
+            try { iconText = SFDB_1.IconArt.Generate(e.Args[1]); }
+            catch (Exception ex) { iconText = "ICON FAILED: " + ex; code = 1; }
+            try { File.WriteAllText(iconOut, iconText); } catch { }
+            Environment.Exit(code);
+            return;
+        }
         if (e.Args.Length > 0 && e.Args[0] == "--pick")
         {
             if (e.Args.Length < 2) { Environment.Exit(2); return; }

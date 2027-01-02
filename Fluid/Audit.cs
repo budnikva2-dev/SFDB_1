@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Windows.Media;
 
 namespace SFDB_1.Fluid;
 
@@ -863,14 +864,63 @@ public static class Audit
             $"null {noLine}, idx-1 {neg}, idx1 {over}, idx0 {good}; Move(5) {moveBad}, Move(0) {moveGood} X={N(xAfter)}; Remove(7) {rmBad}, Remove(0) {rmGood}; узлов {l.Nodes.Count}; NextNode пустого {empty}; концы {N(l.X1)}..{N(l.X2)}");
     }
 
+    // T28 — структура ICO: 7 записей, размеры, смещения, длины, формат данных
+    static void T28()
+    {
+        byte[] ico = SFDB_1.IconArt.BuildIco();
+        int[] want = { 16, 24, 32, 48, 64, 128, 256 };
+        bool ok = ico.Length > 6 + 16 * want.Length;
+        int count = ok ? BitConverter.ToInt16(ico, 4) : -1;
+        int type = ok ? BitConverter.ToInt16(ico, 2) : -1;
+        ok = ok && count == want.Length && type == 1;
+        string rep = $"размер {ico.Length} байт, type={type}, записей={count}";
+        int prevEnd = 6 + 16 * want.Length;
+        for (int i = 0; ok && i < want.Length; i++)
+        {
+            int e = 6 + 16 * i;
+            int w = ico[e], h = ico[e + 1];
+            int planes = BitConverter.ToInt16(ico, e + 4), bits = BitConverter.ToInt16(ico, e + 6);
+            int len = BitConverter.ToInt32(ico, e + 8), off = BitConverter.ToInt32(ico, e + 12);
+            int size = w == 0 ? 256 : w;
+            bool isPng = len > 8 && ico[off] == 0x89 && ico[off + 1] == 0x50;
+            bool isDib = !isPng && BitConverter.ToInt32(ico, off) == 40;
+            bool fmt = size <= 48 ? isDib : isPng;
+            bool fit = off == prevEnd && off + len <= ico.Length && planes == 1 && bits == 32 && h == w;
+            rep += $"\n          {size}px: len={len}, off={off}, planes={planes}, bits={bits}, формат={(isPng ? "PNG" : isDib ? "DIB" : "?")}, {(fmt && fit ? "OK" : "ОШИБКА")}";
+            ok = fmt && fit;
+            prevEnd = off + len;
+        }
+        Check("T28 структура ICO",
+            "7 записей 16/24/32/48/64/128/256; 16..48 — BMP DIB, 64+ — PNG; смещения вплотную, длины совпадают",
+            ok, rep);
+    }
+
+    // T29 — читаемость: контраст к обеим панелям задач и доля глифа на мелком размере
+    static void T29()
+    {
+        var mean = Color.FromRgb(0x2C, 0x68, 0xCF);
+        double cDark = SFDB_1.IconArt.Contrast(mean, Color.FromRgb(0x11, 0x11, 0x11));
+        double cLight = SFDB_1.IconArt.Contrast(mean, Colors.White);
+        double cAmber = SFDB_1.IconArt.Contrast(SFDB_1.IconArt.Amber, mean);
+        double cDuct = SFDB_1.IconArt.Contrast(SFDB_1.IconArt.Light, mean);
+        double cNode = SFDB_1.IconArt.Contrast(SFDB_1.IconArt.NodeFill, SFDB_1.IconArt.Light);
+        double g16 = SFDB_1.IconArt.GlyphFraction(16);
+        double g256 = SFDB_1.IconArt.GlyphFraction(256);
+        Check("T29 читаемость иконки",
+            "контраст плитки к тёмной и светлой панели >= 3; янтарь/канал/узел >= 3; доля глифа 0.18..0.45",
+            cDark >= 3 && cLight >= 3 && cAmber >= 3 && cDuct >= 3 && cNode >= 3
+            && g16 >= 0.18 && g16 <= 0.45 && g256 >= 0.18 && g256 <= 0.45,
+            $"плитка/тёмная {N(cDark)}, плитка/светлая {N(cLight)}, янтарь/плитка {N(cAmber)}, канал/плитка {N(cDuct)}, узел/канал {N(cNode)}; доля глифа 16px={N(g16)}, 256px={N(g256)} (ожидается ≈0.2114)");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 20 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 21 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29) };
         foreach (var t in tests)
         {
             try { t.Run(); }

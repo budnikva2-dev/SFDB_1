@@ -111,9 +111,9 @@ public partial class MainWindow : Window
 
     void DeleteActiveNode()
     {
-        if (!NodeEdit.CanDeleteNode(activeLine, activeNode))
-        { NodeHint("промежуточный узел не выбран"); return; }
         var l = activeLine;
+        if (l is null || !NodeEdit.CanDeleteNode(l, activeNode))
+        { NodeHint("промежуточный узел не выбран"); return; }
         NodeEdit.Remove(l, activeNode);
         activeNode = -1; dragLine = null; dragIndex = -1;
         RebuildLineView(l); RebuildNodeLayer();
@@ -133,31 +133,34 @@ public partial class MainWindow : Window
 
     void CycleNode()
     {
-        if (activeLine is null) { CycleWall(); return; }
-        if (activeLine.Nodes.Count == 0)
+        var l = activeLine;
+        if (l is null) { CycleWall(); return; }
+        if (l.Nodes.Count == 0)
         { NodeHint("узлов нет — Insert создаёт узел в середине длинного отрезка"); return; }
-        activeNode = NodeEdit.NextNode(activeLine, activeNode);
+        activeNode = NodeEdit.NextNode(l, activeNode);
         RebuildNodeLayer();
-        NodeHint("стрелки — двигать, ПКМ — удалить");
+        NodeHint("стрелки — двигать, Delete — удалить");
     }
 
     void InsertNodeByKey()
     {
-        if (activeLine is null) CycleWall();
-        if (activeLine is null) return;
-        activeNode = NodeEdit.InsertMid(activeLine);
-        RebuildLineView(activeLine); RebuildNodeLayer();
+        var l = activeLine;
+        if (l is null) { CycleWall(); l = activeLine; }
+        if (l is null) return;
+        activeNode = NodeEdit.InsertMid(l);
+        RebuildLineView(l); RebuildNodeLayer();
         InvalidateResults("Узел добавлен");
-        NodeHint("результаты сброшены · стрелки — двигать, ПКМ — удалить");
+        NodeHint("результаты сброшены · стрелки — двигать, Delete — удалить");
     }
 
     void MoveActiveNode(double dx, double dy)
     {
-        if (!NodeEdit.Move(activeLine!, activeNode, dx, dy))
+        var l = activeLine;
+        if (l is null || !NodeEdit.Move(l, activeNode, dx, dy))
         { NodeHint("узел не выбран — Tab выбирает узел"); return; }
-        RebuildLineView(activeLine); RebuildNodeLayer();
+        RebuildLineView(l); RebuildNodeLayer();
         InvalidateResults("Узел перемещён");
-        NodeHint("результаты сброшены · стрелки — двигать, ПКМ — удалить");
+        NodeHint("результаты сброшены · стрелки — двигать, Delete — удалить");
     }
 
     void HideCursorGuides()
