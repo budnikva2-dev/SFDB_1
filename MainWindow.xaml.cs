@@ -20,7 +20,7 @@ public partial class MainWindow : Window
     Tool tool = Tool.Line;
 
     // линии: сегмент + его View; зоны: зона + View
-    readonly Dictionary<LineSeg, Line> lineViews = new();
+    readonly Dictionary<LineSeg, Polyline> lineViews = new();
     readonly Dictionary<FlowZone, Rectangle> zoneViews = new();
 
     Point? pending;                 // незавершённая точка линии
@@ -50,6 +50,59 @@ public partial class MainWindow : Window
     public enum UiMode { Constructor, Calculation }
     UiMode uiMode = UiMode.Constructor;
     bool GeometryEditable => uiMode == UiMode.Constructor && !running;
+
+    readonly Canvas nodeLayer = new() { IsHitTestVisible = false };
+
+    /// <summary>Единственный писатель вида режима. Режим не пишется в Status — его затирает
+    /// сообщение о стационарном состоянии (урок B8).</summary>
+    void ApplyUiMode()
+    {
+        bool ctor = uiMode == UiMode.Constructor;
+        ModeBadge.Text = ctor ? "◌ КОНСТРУКТОР · правка разрешена" : "● РАСЧЁТ · правка запрещена";
+        ModeBadge.Foreground = new SolidColorBrush(ctor ? Color.FromRgb(0xFF, 0xD4, 0x79) : Color.FromRgb(0x7C, 0xEF, 0xA8));
+        ModeBadgeBg.Background = new SolidColorBrush(ctor ? Color.FromRgb(0x4A, 0x3A, 0x1A) : Color.FromRgb(0x1B, 0x4A, 0x2E));
+        Scene.Background = ctor ? new SolidColorBrush(Color.FromArgb(30, 0xFF, 0xD4, 0x79)) : Brushes.Transparent;
+        nodeLayer.Visibility = ctor ? Visibility.Visible : Visibility.Collapsed;
+        RebuildNodeLayer();
+    }
+
+    /// <summary>Узлы и подписи стенок. Концы линии — узлы соединения (квадрат),
+    /// промежуточные узлы — круг. Подотрезки одной стены НЕ выделяются.</summary>
+    void RebuildNodeLayer()
+    {
+        nodeLayer.Children.Clear();
+        if (uiMode != UiMode.Constructor) return;
+        double s = 1.0 / Math.Max(0.05, zoom);
+        var junc = new SolidColorBrush(Color.FromRgb(0xFF, 0xD4, 0x79));
+        var mid = new SolidColorBrush(Color.FromRgb(0x7C, 0xEF, 0xA8));
+        foreach (var l in sketch.Lines)
+        {
+            AddHandle(l.X1, l.Y1, 7 * s, junc, true);
+            AddHandle(l.X2, l.Y2, 7 * s, junc, true);
+            foreach (var n in l.Nodes) AddHandle(n.X, n.Y, 5 * s, mid, false);
+            var pts = l.Chain();
+            int m = pts.Length / 2;
+            double lx = 0.5 * (pts[m - 1].X + pts[m].X), ly = 0.5 * (pts[m - 1].Y + pts[m].Y);
+            string cap = string.IsNullOrWhiteSpace(l.Name) ? $"h={l.HWall:0.###} T={l.TWall:0.##}" : l.Name;
+            var tb = new TextBlock
+            {
+                Text = cap, FontSize = 10 * s, Foreground = Brushes.White,
+                Background = new SolidColorBrush(Color.FromArgb(190, 0x10, 0x13, 0x1A)),
+                Padding = new Thickness(3 * s, 1 * s, 3 * s, 1 * s)
+            };
+            Canvas.SetLeft(tb, lx + 6 * s); Canvas.SetTop(tb, ly + 6 * s);
+            nodeLayer.Children.Add(tb);
+        }
+    }
+
+    void AddHandle(double x, double y, double size, Brush fill, bool square)
+    {
+        Shape sh = square
+            ? new Rectangle { Width = size, Height = size, Fill = fill, Stroke = Brushes.Black, StrokeThickness = 0.6 }
+            : new Ellipse { Width = size, Height = size, Fill = fill, Stroke = Brushes.Black, StrokeThickness = 0.6 };
+        Canvas.SetLeft(sh, x - size / 2); Canvas.SetTop(sh, y - size / 2);
+        nodeLayer.Children.Add(sh);
+    }
     System.Windows.Threading.DispatcherTimer? cellRestartTimer;   // задержка: слайдер шлёт событие на каждое деление
     string restartNote = "";   // B8: постоянный маркер перезапуска, живёт до СТОП/открытия эскиза
 
@@ -68,6 +121,7 @@ public partial class MainWindow : Window
             Status.Foreground = Brushes.Orange;
             Status.Text = $"Расчёт НАЧАТ ЗАНОВО: сетка {solver.W}×{solver.H}, ячейка {newCell} px · время обнулено, прежние результаты сброшены";
         }
+        ApplyUiMode();
     }
     bool EnterConstructorIfAllowed()
     {
@@ -121,6 +175,9 @@ public partial class MainWindow : Window
         foreach (var r in RoughItems) RoughBox.Items.Add($"{r.name} — ε = {r.mm.ToString("0.####", CultureInfo.InvariantCulture)} мм");
         RoughBox.SelectedIndex = 2;                       // сталь новая, 0,045 мм
         UpdateContourChip();
+        Canvas.SetZIndex(nodeLayer, 6);
+        Scene.Children.Add(nodeLayer);
+        ApplyUiMode();
         lastSavedJson = SketchJson();
         StartAutosave();
         Loaded += MainWindow_Loaded;
@@ -133,6 +190,7 @@ public partial class MainWindow : Window
         g.Children.Add(new TranslateTransform(panX, panY));
         Scene.RenderTransform = g;
         ZoomBar.Text = $"   Масштаб: {zoom * 100:F0}%";
+        RebuildNodeLayer();
     }
 
     Point ScreenToWorld(Point p)
@@ -207,6 +265,7 @@ public partial class MainWindow : Window
 
     void Field_LeftDown(object sender, MouseButtonEventArgs e)
     {
+        if (!EnterConstructorIfAllowed()) return;
         var screen = e.GetPosition(View);
         var world = ScreenToWorld(screen);
 
@@ -254,16 +313,31 @@ public partial class MainWindow : Window
         }
     }
 
-    Line MakeLineView(LineSeg l)
+    Polyline MakeLineView(LineSeg l)
     {
-        var view = new Line
+        var view = new Polyline
         {
-            X1 = l.X1, Y1 = l.Y1, X2 = l.X2, Y2 = l.Y2,
-            Stroke = Brushes.White, StrokeThickness = 1.6 / zoom
+            Stroke = Brushes.White,
+            StrokeThickness = 1.6 / zoom,
+            Points = ToPoints(l)
         };
         Canvas.SetZIndex(view, 2);
         Scene.Children.Add(view);
         return view;
+    }
+
+    static PointCollection ToPoints(LineSeg l)
+    {
+        var pc = new PointCollection();
+        foreach (var p in l.Chain()) pc.Add(new Point(p.X, p.Y));
+        return pc;
+    }
+
+    /// <summary>Перерисовать стену после изменения её узлов (одна полилиния, без подотрезков).</summary>
+    void RebuildLineView(LineSeg l)
+    {
+        if (lineViews.TryGetValue(l, out var old)) Scene.Children.Remove(old);
+        lineViews[l] = MakeLineView(l);
     }
 
     void AddLine(LineSeg l)
@@ -304,11 +378,17 @@ public partial class MainWindow : Window
 
     static double DistToSeg(Point p, LineSeg l)
     {
-        double dx = l.X2 - l.X1, dy = l.Y2 - l.Y1;
-        double len2 = dx * dx + dy * dy;
-        double t = len2 > 1e-9 ? Math.Clamp(((p.X - l.X1) * dx + (p.Y - l.Y1) * dy) / len2, 0, 1) : 0;
-        double qx = l.X1 + t * dx, qy = l.Y1 + t * dy;
-        return Math.Sqrt((p.X - qx) * (p.X - qx) + (p.Y - qy) * (p.Y - qy));
+        var pts = l.Chain();
+        double best = double.MaxValue;
+        for (int i = 0; i + 1 < pts.Length; i++)
+        {
+            double dx = pts[i + 1].X - pts[i].X, dy = pts[i + 1].Y - pts[i].Y;
+            double len2 = dx * dx + dy * dy;
+            double t = len2 > 1e-9 ? Math.Clamp(((p.X - pts[i].X) * dx + (p.Y - pts[i].Y) * dy) / len2, 0, 1) : 0;
+            double qx = pts[i].X + t * dx, qy = pts[i].Y + t * dy;
+            best = Math.Min(best, Math.Sqrt((p.X - qx) * (p.X - qx) + (p.Y - qy) * (p.Y - qy)));
+        }
+        return best;
     }
 
     void RemoveLine(LineSeg l)
@@ -396,6 +476,7 @@ public partial class MainWindow : Window
 
     void Field_LeftUp(object sender, MouseButtonEventArgs e)
     {
+        if (!EnterConstructorIfAllowed()) return;
         if (gateStart is { } gs && gatePreview is not null)
         {
             var gw = ScreenToWorld(e.GetPosition(View));
@@ -445,6 +526,7 @@ public partial class MainWindow : Window
 
         if (tool == Tool.Eraser && e.LeftButton == MouseButtonState.Pressed)
         {
+            if (!EnterConstructorIfAllowed()) return;
             EraseAt(world);
             return;
         }
@@ -508,6 +590,22 @@ public partial class MainWindow : Window
         if (zoneStart is not null) { zoneStart = null; if (zonePreview is not null) { Scene.Children.Remove(zonePreview); zonePreview = null; } }
         if (wasBusy) return;   // ПКМ завершает незаконченное построение и не открывает меню
 
+        // Порт конкретнее стенки: ПКМ по площади порта открывает порт даже если курсор попал
+        // на штрих линии стенки (линия лежит выше порта по Z и перехватывает событие).
+        {
+            var wp0 = e.GetPosition(Scene);
+            foreach (var z in sketch.Zones.ToArray())
+            {
+                double x0 = Math.Min(z.X1, z.X2), x1 = Math.Max(z.X1, z.X2);
+                double y0 = Math.Min(z.Y1, z.Y2), y1 = Math.Max(z.Y1, z.Y2);
+                if (wp0.X >= x0 && wp0.X <= x1 && wp0.Y >= y0 && wp0.Y <= y1)
+                {
+                    if (tool == Tool.Eraser) RemoveZone(z); else EditZone(z);
+                    return;
+                }
+            }
+        }
+
         // ПКМ по стенке — параметры теплообмена через неё
         if (NearestLine(e.GetPosition(Scene)) is { } wl)
         {
@@ -550,6 +648,7 @@ public partial class MainWindow : Window
     /// <summary>Параметры теплообмена стенки: h к среде за стенкой и её температура (по умолчанию 0,1 Вт/(м²·К) и 20 °C).</summary>
     void EditWall(LineSeg l)
     {
+        if (!EnterConstructorIfAllowed()) return;
         var bg = new SolidColorBrush(Color.FromRgb(0x10, 0x13, 0x1A));
         var br = new SolidColorBrush(Color.FromRgb(0x3A, 0x41, 0x52));
         var fg = new SolidColorBrush(Color.FromRgb(0xE8, 0xEA, 0xF2));
@@ -567,6 +666,9 @@ public partial class MainWindow : Window
             Text = s, Background = bg, Foreground = fg, BorderBrush = br, Padding = new Thickness(4, 2, 4, 2),
             FontSize = 12,
         };
+        sp.Children.Add(Lab("Имя стенки (подпись на схеме; пусто — показать h и T):"));
+        var nBox = Box(l.Name);
+        sp.Children.Add(nBox);
         sp.Children.Add(Lab("Коэффициент теплопередачи к среде за стенкой, Вт/(м²·К):"));
         var hBox = Box(l.HWall.ToString("0.###", CultureInfo.InvariantCulture));
         sp.Children.Add(hBox);
@@ -591,6 +693,7 @@ public partial class MainWindow : Window
             {
                 l.HWall = Math.Clamp(hv, 0, 10000);
                 l.TWall = Math.Clamp(tv, -200, 2000);
+                l.Name = nBox.Text.Trim();
                 dlg.DialogResult = true;
             }
             else hBox.Background = Brushes.IndianRed;
@@ -600,11 +703,15 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog() != true) return;
         if (solver is not null)
         {
-            Status.Text = sketch.TryApplyBoundary(solver, out var w)
-                ? $"   Стенка: h = {l.HWall:0.###} Вт/(м²·К), T = {l.TWall:0.##} °C — расчёт продолжается"
-                : $"   Параметры стенки не применены: {w}";
+            lock (stepGate)   // смена параметров стенки не пересекается с фоновым шагом (B3)
+            {
+                Status.Text = sketch.TryApplyBoundary(solver, out var w)
+                    ? $"   Стенка: h = {l.HWall:0.###} Вт/(м²·К), T = {l.TWall:0.##} °C — расчёт продолжается"
+                    : $"   Параметры стенки не применены: {w}";
+            }
         }
         else Status.Text = $"   Стенка: h = {l.HWall:0.###} Вт/(м²·К), T = {l.TWall:0.##} °C";
+        RebuildNodeLayer();
     }
 
     /// <summary>Контекстное меню с параметрами течения в точке под курсором.</summary>
@@ -670,6 +777,7 @@ public partial class MainWindow : Window
 
     void Undo_Click(object s, RoutedEventArgs e)
     {
+        if (!EnterConstructorIfAllowed()) return;
         if (sketch.Lines.Count > 0)
         {
             var l = sketch.Lines[^1];
@@ -1059,6 +1167,7 @@ public partial class MainWindow : Window
             running = false; StartBtn.Content = "▶ ПУСК";
             uiMode = UiMode.Constructor;
             restartNote = "";
+            ApplyUiMode();
             foreach (var v in lineViews.Values) Scene.Children.Remove(v);
             foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
             lineViews.Clear(); zoneViews.Clear();
@@ -1107,6 +1216,7 @@ public partial class MainWindow : Window
             uiMode = UiMode.Constructor;
             restartNote = "";
             SetModeBadge(false, "КОНСТРУКТОР · расчёт остановлен");
+            ApplyUiMode();
             return;
         }
         SetModeBadge(false, "ДИНАМИКА · расчёт…");
@@ -1164,6 +1274,7 @@ public partial class MainWindow : Window
 
         running = true;
         uiMode = UiMode.Calculation;
+        ApplyUiMode();
         StartBtn.Content = "■ СТОП";
         Status.Text = "";
         Status.Foreground = Brushes.LightGreen;
@@ -1221,7 +1332,7 @@ public partial class MainWindow : Window
     void UpdateVectors()
     {
         var snapV = solver is null ? null : System.Threading.Volatile.Read(ref solver.Snap);
-        if (snapV is null) return;
+        if (snapV is null) { vecDraw.Children.Clear(); return; }   // не оставлять устаревший оверлей
         vecDraw.Children.Clear();
         if (solver is null) return;
         var s = solver;
@@ -1627,7 +1738,10 @@ public partial class MainWindow : Window
 
     void Clear_Click(object s, RoutedEventArgs e)
     {
+        if (!EnterConstructorIfAllowed()) return;
         running = false; StartBtn.Content = "▶ ПУСК";
+        uiMode = UiMode.Constructor;
+        ApplyUiMode();
         foreach (var v in lineViews.Values) Scene.Children.Remove(v);
         foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
         foreach (var v in gateViews.Values) Scene.Children.Remove(v);

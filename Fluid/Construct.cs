@@ -1,5 +1,13 @@
 namespace SFDB_1.Fluid;
 
+/// <summary>Промежуточный узел стенки в абсолютных координатах эскиза.</summary>
+public class WallNode
+{
+    public double X, Y;
+    public WallNode() { }
+    public WallNode(double x, double y) { X = x; Y = y; }
+}
+
 /// <summary>Примитив-линия (отрезок) контура. Несёт параметры теплообмена через стенку.</summary>
 public class LineSeg
 {
@@ -10,6 +18,21 @@ public class LineSeg
     /// <summary>Температура среды за стенкой, °C (по умолчанию 20). Для внутренних стенок
     /// (жидкость с обеих сторон) не используется — там считается температура стенки.</summary>
     public double TWall = 20.0;
+    /// <summary>Имя стенки для подписи на схеме. Пусто — показывать характеристики.</summary>
+    public string Name = "";
+    /// <summary>Промежуточные узлы стенки в абсолютных координатах эскиза.
+    /// Порядок списка = порядок обхода от (X1,Y1) к (X2,Y2). Пусто — прямая линия.
+    /// Концы линии — узлы соединения, они хранятся в X1/Y1/X2/Y2 и здесь НЕ дублируются.</summary>
+    public List<WallNode> Nodes = new();
+    /// <summary>Цепочка точек стенки: начало, промежуточные узлы, конец.</summary>
+    public (double X, double Y)[] Chain()
+    {
+        var pts = new (double X, double Y)[Nodes.Count + 2];
+        pts[0] = (X1, Y1);
+        for (int i = 0; i < Nodes.Count; i++) pts[i + 1] = (Nodes[i].X, Nodes[i].Y);
+        pts[^1] = (X2, Y2);
+        return pts;
+    }
     public LineSeg() { }
     public LineSeg(double x1, double y1, double x2, double y2) { X1 = x1; Y1 = y1; X2 = x2; Y2 = y2; }
 }
@@ -49,11 +72,17 @@ public class Sketch
 
     static double DistToSeg(double px, double py, LineSeg s)
     {
-        double dx = s.X2 - s.X1, dy = s.Y2 - s.Y1;
-        double len2 = dx * dx + dy * dy;
-        double t = len2 < 1e-9 ? 0 : Math.Clamp(((px - s.X1) * dx + (py - s.Y1) * dy) / len2, 0, 1);
-        double qx = s.X1 + t * dx - px, qy = s.Y1 + t * dy - py;
-        return Math.Sqrt(qx * qx + qy * qy);
+        var p = s.Chain();
+        double best = double.MaxValue;
+        for (int i = 0; i + 1 < p.Length; i++)
+        {
+            double dx = p[i + 1].X - p[i].X, dy = p[i + 1].Y - p[i].Y;
+            double len2 = dx * dx + dy * dy;
+            double t = len2 < 1e-9 ? 0 : Math.Clamp(((px - p[i].X) * dx + (py - p[i].Y) * dy) / len2, 0, 1);
+            double qx = p[i].X + t * dx - px, qy = p[i].Y + t * dy - py;
+            best = Math.Min(best, Math.Sqrt(qx * qx + qy * qy));
+        }
+        return best;
     }
 
     /// <summary>Замкнут ли контур: ни один конец линии не висит в воздухе.</summary>
@@ -128,10 +157,11 @@ public class Sketch
         if (!IsClosed()) { warning = "Контур не замкнут — достройте линии"; return null; }
         if (ValidatePorts() is { } vz) { warning = vz; return null; }
 
-        double minX = Lines.Min(l => Math.Min(l.X1, l.X2)) - 2 * cell;
-        double minY = Lines.Min(l => Math.Min(l.Y1, l.Y2)) - 2 * cell;
-        double maxX = Lines.Max(l => Math.Max(l.X1, l.X2)) + 2 * cell;
-        double maxY = Lines.Max(l => Math.Max(l.Y1, l.Y2)) + 2 * cell;
+        // габарит по ВСЕМ точкам ломаной: узел за габаритом концов иначе был бы обрезан
+        double minX = Lines.Min(l => l.Chain().Min(p => p.X)) - 2 * cell;
+        double minY = Lines.Min(l => l.Chain().Min(p => p.Y)) - 2 * cell;
+        double maxX = Lines.Max(l => l.Chain().Max(p => p.X)) + 2 * cell;
+        double maxY = Lines.Max(l => l.Chain().Max(p => p.Y)) + 2 * cell;
         int W = (int)((maxX - minX) / cell) + 3, H = (int)((maxY - minY) / cell) + 3;
         if (Rasterize(minX, minY, W, H, cell, out var solid, out var zoneCells, out var wallLine) is { } rz)
         { warning = rz; return null; }
@@ -187,15 +217,21 @@ public class Sketch
             if (i >= 0 && j >= 0 && i < W && j < H) { int k = Idx(i, j); solid[k] = 1; wallLine[k] = li; }
         }
 
+        // по каждому подотрезку цепочки — той же формулой шага, что и для прямой:
+        // при пустом Nodes результат побитово прежний
         for (int li = 0; li < Lines.Count; li++)
         {
-            var l = Lines[li];
-            double len = Math.Sqrt((l.X2 - l.X1) * (l.X2 - l.X1) + (l.Y2 - l.Y1) * (l.Y2 - l.Y1));
-            int steps = Math.Max(2, (int)(len / (cell * 0.5)));
-            for (int s = 0; s <= steps; s++)
+            var pts = Lines[li].Chain();
+            for (int seg = 0; seg + 1 < pts.Length; seg++)
             {
-                double t = (double)s / steps;
-                Mark(l.X1 + (l.X2 - l.X1) * t, l.Y1 + (l.Y2 - l.Y1) * t, li);
+                double ax = pts[seg].X, ay = pts[seg].Y, bx = pts[seg + 1].X, by = pts[seg + 1].Y;
+                double len = Math.Sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay));
+                int steps = Math.Max(2, (int)(len / (cell * 0.5)));
+                for (int s = 0; s <= steps; s++)
+                {
+                    double t = (double)s / steps;
+                    Mark(ax + (bx - ax) * t, ay + (by - ay) * t, li);
+                }
             }
         }
 

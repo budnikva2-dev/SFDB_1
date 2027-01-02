@@ -514,14 +514,93 @@ public static class Audit
             ok, rep);
     }
 
+    // T17 — узел меняет расчётную геометрию: ломаная == набор прямых по тем же точкам
+    static void T17()
+    {
+        var a = new Sketch();
+        a.Lines.Add(new LineSeg(0, 0, 200, 0));
+        var right = new LineSeg(200, 0, 200, 200);
+        right.Nodes.Add(new WallNode(260, 100));
+        a.Lines.Add(right);
+        a.Lines.Add(new LineSeg(200, 200, 0, 200));
+        a.Lines.Add(new LineSeg(0, 200, 0, 0));
+        var b = new Sketch();
+        b.Lines.Add(new LineSeg(0, 0, 200, 0));
+        b.Lines.Add(new LineSeg(200, 0, 260, 100));
+        b.Lines.Add(new LineSeg(260, 100, 200, 200));
+        b.Lines.Add(new LineSeg(200, 200, 0, 200));
+        b.Lines.Add(new LineSeg(0, 200, 0, 0));
+        int cell = 4, W = 90, H = 70; double minX = -20, minY = -20;
+        string? ea = a.Rasterize(minX, minY, W, H, cell, out var sa, out _, out _);
+        string? eb = b.Rasterize(minX, minY, W, H, cell, out var sb, out _, out _);
+        int diff = 0;
+        if (ea is null && eb is null) for (int k = 0; k < sa.Length; k++) if (sa[k] != sb[k]) diff++;
+        Check("T17 узлы меняют расчётную геометрию",
+            "растеризация ломаной через узел совпадает с растеризацией набора прямых по тем же точкам",
+            ea is null && eb is null && diff == 0,
+            $"ошибки: {ea ?? "нет"} / {eb ?? "нет"}; различающихся ячеек {diff} из {sa.Length}");
+    }
+
+    // T18 — узлы и имя стенки в JSON; старый файл без Nodes читается
+    static void T18()
+    {
+        var s = new Sketch();
+        var l = new LineSeg(0, 0, 100, 0) { HWall = 12.5, TWall = 150, Name = "Горячая" };
+        l.Nodes.Add(new WallNode(40, -25));
+        l.Nodes.Add(new WallNode(70, 30));
+        s.Lines.Add(l);
+        var opt = new System.Text.Json.JsonSerializerOptions { IncludeFields = true, WriteIndented = true };
+        string json = System.Text.Json.JsonSerializer.Serialize(s, opt);
+        var back = System.Text.Json.JsonSerializer.Deserialize<Sketch>(json, opt);
+        var bl = back is not null && back.Lines.Count > 0 ? back.Lines[0] : null;
+        bool ok = bl is not null && bl.Nodes.Count == 2
+            && bl.Nodes[0].X == 40 && bl.Nodes[0].Y == -25 && bl.Nodes[1].X == 70 && bl.Nodes[1].Y == 30
+            && bl.Name == "Горячая" && bl.HWall == 12.5 && bl.TWall == 150 && bl.X1 == 0 && bl.X2 == 100;
+        var old = System.Text.Json.JsonSerializer.Deserialize<Sketch>(
+            "{\"Lines\":[{\"X1\":0,\"Y1\":0,\"X2\":10,\"Y2\":0}]}", opt);
+        bool oldOk = old is not null && old.Lines.Count == 1 && old.Lines[0].Nodes.Count == 0;
+        Check("T18 узлы в JSON и совместимость",
+            "узлы и имя стенки сохраняются и читаются; старый файл без Nodes даёт пустой список",
+            ok && oldOk,
+            $"узлов {bl?.Nodes.Count}, имя '{bl?.Name}', старый файл читается {oldOk}, длина json {json.Length}");
+    }
+
+    // T19 — узел за габаритом концов не обрезается: в точке узла есть стенка
+    static void T19()
+    {
+        var s = new Sketch();
+        s.Lines.Add(new LineSeg(0, 0, 200, 0));
+        var right = new LineSeg(200, 0, 200, 200);
+        right.Nodes.Add(new WallNode(260, 100));
+        s.Lines.Add(right);
+        s.Lines.Add(new LineSeg(200, 200, 0, 200));
+        s.Lines.Add(new LineSeg(0, 200, 0, 0));
+        s.Zones.Add(new FlowZone { X1 = -4, Y1 = 80, X2 = 4, Y2 = 120, Pressure = 5, Temperature = 20 });
+        s.Zones.Add(new FlowZone { X1 = 80, Y1 = -4, X2 = 120, Y2 = 4, Pressure = 0, Temperature = 20 });
+        var sol = s.BuildSolver(4, out var warn);
+        bool ok = sol is not null;
+        int i = -1, j = -1; byte v = 0;
+        if (sol is not null)
+        {
+            i = (int)((260 - sol.OriginX) / sol.Cell);
+            j = (int)((100 - sol.OriginY) / sol.Cell);
+            ok = i >= 0 && j >= 0 && i < sol.W && j < sol.H;
+            if (ok) { v = sol.Solid[j * sol.W + i]; ok = v == 1; }
+        }
+        Check("T19 узел за габаритом концов не обрезается",
+            "габарит сетки строится по всем точкам ломаной; в точке узла есть стенка",
+            ok,
+            $"предупреждение {warn ?? "нет"}; сетка {sol?.W}x{sol?.H}, OriginX {N(sol?.OriginX ?? 0)}; ячейка узла i={i}, j={j}, Solid={v} (ожидается 1)");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 16 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 17 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19) };
         foreach (var t in tests)
         {
             try { t.Run(); }
