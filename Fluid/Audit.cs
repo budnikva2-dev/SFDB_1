@@ -981,14 +981,50 @@ public static class Audit
             ok, $"длина {a.Length}/{b.Length} (28276), различающихся байт {bad}");
     }
 
+    static void T33()
+    {
+        string oldJson = "{\"Lines\":[{\"X1\":0,\"Y1\":0,\"X2\":100,\"Y2\":0},{\"X1\":100,\"Y1\":0,\"X2\":100,\"Y2\":100},{\"X1\":100,\"Y1\":100,\"X2\":0,\"Y2\":100},{\"X1\":0,\"Y1\":100,\"X2\":0,\"Y2\":0}],\"Zones\":[],\"Gates\":[]}";
+        var opt = new System.Text.Json.JsonSerializerOptions { IncludeFields = true };
+        var sk = System.Text.Json.JsonSerializer.Deserialize<Sketch>(oldJson, opt);
+        bool ok = sk is not null && sk.Lines.Count == 4 && sk.Segments.Count == 0;
+        Check("T33 миграция старого JSON",
+            "старый файл без Segments читается: Lines заполнены, Segments пусты",
+            ok, $"Lines={sk?.Lines.Count}, Segments={sk?.Segments.Count}");
+    }
+
+    static void T34()
+    {
+        var sk = new Sketch();
+        sk.Segments.Add(new CircleSegment { CX = 50, CY = 50, Radius = 30 });
+        sk.Segments.Add(new RectSegment { X = 0, Y = 0, W = 100, H = 100 });
+        string? err = sk.Rasterize(-20, -20, 60, 60, 4, out var solid, out _, out _);
+        int wallCells = 0;
+        if (err is null) for (int k = 0; k < solid.Length; k++) if (solid[k] == 1) wallCells++;
+        Check("T34 растеризация Circle и Rect",
+            "новые сегменты дают ненулевое число стеночных ячеек; ошибок нет",
+            err is null && wallCells > 0,
+            $"ошибка: {err ?? "нет"}, стеночных ячеек: {wallCells}");
+    }
+
+    static void T35()
+    {
+        // Verify that the CLI can locate the private sketch-opening entry point.
+        var method = typeof(MainWindow).GetMethod("OpenSketchFromFile",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        Check("T35 запуск эскиза из CLI",
+            "метод OpenSketchFromFile существует и доступен через reflection",
+            method is not null,
+            $"метод {(method is not null ? "найден" : "НЕ НАЙДЕН")}");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 22 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 23 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32), ("T33", T33), ("T34", T34), ("T35", T35) };
         foreach (var t in tests)
         {
             try { t.Run(); }

@@ -34,6 +34,11 @@ public partial class App : Application
             Environment.Exit(code);
             return;
         }
+        string? sketchPath = null;
+        if (e.Args.Length > 0 && !e.Args[0].StartsWith("--"))
+        {
+            sketchPath = e.Args[0];
+        }
         if (e.Args.Length > 0 && e.Args[0] == "--pick")
         {
             if (e.Args.Length < 2) { Environment.Exit(2); return; }
@@ -58,6 +63,30 @@ public partial class App : Application
             return;
         }
         base.OnStartup(e);
+        if (sketchPath is not null)
+        {
+            // Defer until StartupUri has created the main window, then load after its initialization.
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle, new Action(() =>
+            {
+                try
+                {
+                    if (Current.MainWindow is not MainWindow win) return;
+                    void OpenSketch(MainWindow window)
+                    {
+                        try
+                        {
+                            var method = typeof(MainWindow).GetMethod("OpenSketchFromFile",
+                                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                            method?.Invoke(window, new object[] { sketchPath });
+                        }
+                        catch { }
+                    }
+                    if (win.IsLoaded) OpenSketch(win);
+                    else win.Loaded += (_, _) => OpenSketch(win);
+                }
+                catch { }
+            }));
+        }
         DispatcherUnhandledException += (_, args) =>
         {
             try { File.AppendAllText(Path.Combine(Path.GetTempPath(), "sfdb1_error.log"),

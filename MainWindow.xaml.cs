@@ -16,14 +16,16 @@ namespace SFDB_1;
 public partial class MainWindow : Window
 {
     readonly Sketch sketch = new();
-    enum Tool { Line, Port, Gate, Eraser }
+    enum Tool { Line, Polyline, Rect, Circle, Trim, Port, Gate, Eraser }
     Tool tool = Tool.Line;
 
     // линии: сегмент + его View; зоны: зона + View
     readonly Dictionary<LineSeg, Polyline> lineViews = new();
     readonly Dictionary<FlowZone, Rectangle> zoneViews = new();
+    readonly Dictionary<SketchSegment, Shape> segmentViews = new();
 
-    Point? pending;                 // незавершённая точка линии
+    Point? pending;
+    List<Point>? polyPoints;                 // незавершённая точка линии
     Polyline? rubberLine;
     Rectangle? zonePreview;
     Point? zoneStart;
@@ -247,6 +249,7 @@ public partial class MainWindow : Window
         // Сетка фона (DrawingBrush в XAML) не затирается: режим виден в заголовке окна и бейдже.
         Title = baseTitle + (ctor ? " — КОНСТРУКТОР" : " — РАСЧЁТ");
         nodeLayer.Visibility = ctor ? Visibility.Visible : Visibility.Collapsed;
+        ToolPanel.Visibility = ctor ? Visibility.Visible : Visibility.Collapsed;
         RebuildNodeLayer();
     }
 
@@ -395,18 +398,41 @@ public partial class MainWindow : Window
 
     void Tool_Click(object sender, RoutedEventArgs e)
     {
-        tool = sender switch
+        if (!EnterConstructorIfAllowed()) return;
+        if (sender is ToggleButton tb && tb.Tag is string tag)
         {
-            _ when sender == ToolPort => Tool.Port,
-            _ when sender == ToolGate => Tool.Gate,
-            _ when sender == ToolEraser => Tool.Eraser,
-            _ => Tool.Line,
-        };
+            tool = tag switch
+            {
+                "Line" => Tool.Line, "Polyline" => Tool.Polyline, "Rect" => Tool.Rect,
+                "Circle" => Tool.Circle, "Trim" => Tool.Trim, "Eraser" => Tool.Eraser,
+                _ => tool
+            };
+            foreach (var btn in new[] { BtnLine, BtnPolyline, BtnRect, BtnCircle, BtnTrim, BtnEraser })
+                if (btn is not null && btn != tb) btn.IsChecked = false;
+            Status.Foreground = Brushes.LightGreen;
+            Status.Text = $"Инструмент: {tag}";
+        }
+        else
+        {
+            tool = sender switch
+            {
+                _ when sender == ToolPort => Tool.Port,
+                _ when sender == ToolGate => Tool.Gate,
+                _ when sender == ToolEraser => Tool.Eraser,
+                _ => Tool.Line,
+            };
+        }
         ToolLine.IsChecked = tool == Tool.Line;
         ToolPort.IsChecked = tool == Tool.Port;
         ToolGate.IsChecked = tool == Tool.Gate;
         ToolEraser.IsChecked = tool == Tool.Eraser;
-        pending = null;
+        if (BtnLine is not null) BtnLine.IsChecked = tool == Tool.Line;
+        if (BtnPolyline is not null) BtnPolyline.IsChecked = tool == Tool.Polyline;
+        if (BtnRect is not null) BtnRect.IsChecked = tool == Tool.Rect;
+        if (BtnCircle is not null) BtnCircle.IsChecked = tool == Tool.Circle;
+        if (BtnTrim is not null) BtnTrim.IsChecked = tool == Tool.Trim;
+        if (BtnEraser is not null) BtnEraser.IsChecked = tool == Tool.Eraser;
+        pending = null; polyPoints = null;
         if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
     }
 
@@ -528,6 +554,90 @@ public partial class MainWindow : Window
             }
             else pending = world;
         }
+        else if (tool == Tool.Polyline)
+        {
+            if (pending is { } p0)
+            {
+                polyPoints ??= new List<Point>();
+                polyPoints.Add(world);
+                rubberLine ??= AddRubber();
+                var pc = new PointCollection { p0 };
+                foreach (var pp in polyPoints) pc.Add(pp);
+                pc.Add(world);
+                rubberLine.Points = pc;
+            }
+            else { pending = world; polyPoints = new List<Point>(); }
+        }
+        else if (tool == Tool.Rect)
+        {
+            if (pending is { } p0)
+            {
+                double rx = Math.Min(p0.X, world.X), ry = Math.Min(p0.Y, world.Y);
+                double rw = Math.Abs(world.X - p0.X), rh = Math.Abs(world.Y - p0.Y);
+                if (rw > 1 && rh > 1)
+                {
+                    AddSegment(new RectSegment { X = rx, Y = ry, W = rw, H = rh });
+                    pending = null;
+                }
+            }
+            else pending = world;
+        }
+        else if (tool == Tool.Circle)
+        {
+            if (pending is { } center)
+            {
+                double r = Math.Sqrt((world.X-center.X)*(world.X-center.X)+(world.Y-center.Y)*(world.Y-center.Y));
+                if (r > 1)
+                {
+                    AddSegment(new CircleSegment { CX = center.X, CY = center.Y, Radius = r });
+                    pending = null;
+                }
+            }
+            else pending = world;
+        }
+        else if (tool == Tool.Trim)
+        {
+            // Find new geometry locally because the legacy model picker intentionally remains Lines-only.
+            SketchSegment? bestSegment = null; double bestDistance = 9 / Math.Max(0.05, zoom);
+            foreach (var candidate in sketch.Segments)
+            {
+                var points = candidate.Chain();
+                for (int i = 0; i + 1 < points.Length; i++)
+                {
+                    double dx = points[i + 1].X - points[i].X, dy = points[i + 1].Y - points[i].Y;
+                    double len2 = dx * dx + dy * dy;
+                    double t = len2 < 1e-9 ? 0 : Math.Clamp(((world.X - points[i].X) * dx + (world.Y - points[i].Y) * dy) / len2, 0, 1);
+                    double qx = points[i].X + t * dx - world.X, qy = points[i].Y + t * dy - world.Y;
+                    double distance = Math.Sqrt(qx * qx + qy * qy);
+                    if (distance < bestDistance) { bestDistance = distance; bestSegment = candidate; }
+                }
+            }
+            if (bestSegment is not null)
+            {
+                sketch.Segments.Remove(bestSegment);
+                if (segmentViews.Remove(bestSegment, out var segmentView)) Scene.Children.Remove(segmentView);
+                UpdateContourChip();
+                Status.Foreground = Brushes.LightGreen;
+                Status.Text = "Сегмент удалён (обрезка)";
+            }
+            else
+            {
+                var tp = sketch.PickAt(world.X, world.Y, zoom);
+                if (tp.Kind == PickKind.Wall && tp.Line is not null)
+                {
+                    sketch.Lines.Remove(tp.Line);
+                    if (lineViews.Remove(tp.Line, out var lineView)) Scene.Children.Remove(lineView);
+                    UpdateContourChip();
+                    Status.Foreground = Brushes.LightGreen;
+                    Status.Text = "Сегмент удалён (обрезка)";
+                }
+                else
+                {
+                    Status.Foreground = Brushes.Orange;
+                    Status.Text = "Обрезка: кликните по стенке, которую хотите удалить";
+                }
+            }
+        }
         else if (tool == Tool.Gate) // Арматура: тянем отрезок вдоль стенки канала
         {
             gateStart = world;
@@ -586,6 +696,26 @@ public partial class MainWindow : Window
         lineViews[l] = MakeLineView(l);
         sketch.Lines.Add(l);
         UpdateContourChip();
+    }
+
+    void AddSegment(SketchSegment seg)
+    {
+        sketch.Segments.Add(seg);
+        segmentViews[seg] = MakeSegmentView(seg);
+        UpdateContourChip();
+    }
+
+    Shape MakeSegmentView(SketchSegment seg)
+    {
+        var view = new Polyline
+        {
+            Points = new PointCollection(),
+            Stroke = Brushes.White, StrokeThickness = 1.6 / zoom
+        };
+        foreach (var p in seg.Chain()) ((Polyline)view).Points.Add(new Point(p.X, p.Y));
+        Canvas.SetZIndex(view, 2);
+        Scene.Children.Add(view);
+        return view;
     }
 
     /// <summary>Ластик: удаляет ближайшую стенку (по расстоянию до отрезка) или зону под курсором.</summary>
@@ -1494,7 +1624,8 @@ public partial class MainWindow : Window
             restartNote = "";
             foreach (var v in lineViews.Values) Scene.Children.Remove(v);
             foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
-            lineViews.Clear(); zoneViews.Clear();
+            foreach (var v in segmentViews.Values) Scene.Children.Remove(v);
+            lineViews.Clear(); zoneViews.Clear(); segmentViews.Clear();
             if (fieldImage is not null) { Scene.Children.Remove(fieldImage); fieldImage = null; }
             solverGen++; stepping = false; solver = null; fieldBmp = null; pending = null;
             if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
@@ -1505,6 +1636,7 @@ public partial class MainWindow : Window
             // The model replaces sketch contents (B7); the window only rebuilds the views.
             sketch.ReplaceWith(loaded);
             foreach (var l in sketch.Lines) lineViews[l] = MakeLineView(l);
+            foreach (var seg in sketch.Segments) segmentViews[seg] = MakeSegmentView(seg);
             foreach (var z in sketch.Zones) zoneViews[z] = MakeZoneView(z);
             foreach (var gt in sketch.Gates) gateViews[gt] = MakeGateView(gt);
             pruned = PruneAndRefresh();
@@ -1513,6 +1645,24 @@ public partial class MainWindow : Window
             return true;
         }
         catch (Exception ex) { Status.Text = "Ошибка открытия: " + ex.Message; return false; }
+    }
+
+    void OpenSketchFromFile(string path)
+    {
+        try
+        {
+            string json = File.ReadAllText(path);
+            if (LoadSketchJson(json, out int pruned))
+            {
+                lastSavedJson = SketchJson();
+                SketchStore.ClearAutosave();
+                Status.Foreground = Brushes.LightGreen;
+                Status.Text = $"Открыто: {System.IO.Path.GetFileName(path)}" +
+                    (pruned > 0 ? $" · удалено висячих линий: {pruned}" : "");
+                View.Focus();
+            }
+        }
+        catch (Exception ex) { Status.Text = "Ошибка открытия: " + ex.Message; }
     }
 
     void Open_Click(object s, RoutedEventArgs e)
@@ -2073,7 +2223,8 @@ public partial class MainWindow : Window
         foreach (var v in lineViews.Values) Scene.Children.Remove(v);
         foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
         foreach (var v in gateViews.Values) Scene.Children.Remove(v);
-        lineViews.Clear(); zoneViews.Clear(); gateViews.Clear();
+        foreach (var v in segmentViews.Values) Scene.Children.Remove(v);
+        lineViews.Clear(); zoneViews.Clear(); gateViews.Clear(); segmentViews.Clear();
         sketch.ClearAll();
         ClearNodeEdit();
         vecDraw.Children.Clear();

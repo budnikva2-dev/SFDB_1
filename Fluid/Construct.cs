@@ -20,6 +20,199 @@ public struct PickTarget
     public FlowZone? Zone;
 }
 
+/// <summary>Base type for polymorphically serialized sketch geometry.</summary>
+[System.Text.Json.Serialization.JsonPolymorphic(TypeDiscriminatorPropertyName = "$type")]
+[System.Text.Json.Serialization.JsonDerivedType(typeof(LineSegment), "line")]
+[System.Text.Json.Serialization.JsonDerivedType(typeof(PolylineSegment), "polyline")]
+[System.Text.Json.Serialization.JsonDerivedType(typeof(RectSegment), "rect")]
+[System.Text.Json.Serialization.JsonDerivedType(typeof(CircleSegment), "circle")]
+public abstract class SketchSegment
+{
+    /// <summary>Gets the ordered point chain used for rasterization.</summary>
+    /// <returns>The points in traversal order.</returns>
+    public abstract (double X, double Y)[] Chain();
+    /// <summary>Gets the segment bounds used when creating the solver grid.</summary>
+    /// <returns>The minimum and maximum coordinates of the segment.</returns>
+    public abstract (double MinX, double MinY, double MaxX, double MaxY) Bounds();
+    /// <summary>Creates a deep copy of this segment.</summary>
+    /// <returns>A new segment containing equivalent geometry and properties.</returns>
+    public abstract SketchSegment Clone();
+}
+
+/// <summary>A straight wall segment in the new sketch API.</summary>
+public class LineSegment : SketchSegment
+{
+    /// <summary>Stores the segment endpoint coordinates.</summary>
+    public double X1, Y1, X2, Y2;
+    /// <summary>Stores the wall heat-transfer coefficient and ambient temperature.</summary>
+    public double HWall = 0.1, TWall = 20.0;
+    /// <summary>Stores the optional segment name.</summary>
+    public string Name = "";
+    /// <summary>Stores intermediate points in chain order.</summary>
+    public List<WallNode> Nodes = new();
+
+    /// <summary>Creates an empty line segment for deserialization.</summary>
+    public LineSegment() { }
+    /// <summary>Creates a line segment from its endpoint coordinates.</summary>
+    /// <param name="x1">The start X coordinate.</param><param name="y1">The start Y coordinate.</param>
+    /// <param name="x2">The end X coordinate.</param><param name="y2">The end Y coordinate.</param>
+    public LineSegment(double x1, double y1, double x2, double y2)
+        { X1 = x1; Y1 = y1; X2 = x2; Y2 = y2; }
+
+    /// <inheritdoc />
+    public override (double X, double Y)[] Chain()
+    {
+        var pts = new (double X, double Y)[Nodes.Count + 2];
+        pts[0] = (X1, Y1);
+        for (int i = 0; i < Nodes.Count; i++) pts[i + 1] = (Nodes[i].X, Nodes[i].Y);
+        pts[^1] = (X2, Y2);
+        return pts;
+    }
+
+    /// <inheritdoc />
+    public override (double MinX, double MinY, double MaxX, double MaxY) Bounds()
+    {
+        var p = Chain();
+        double minX = p[0].X, minY = p[0].Y, maxX = minX, maxY = minY;
+        for (int i = 1; i < p.Length; i++)
+        {
+            if (p[i].X < minX) minX = p[i].X; if (p[i].Y < minY) minY = p[i].Y;
+            if (p[i].X > maxX) maxX = p[i].X; if (p[i].Y > maxY) maxY = p[i].Y;
+        }
+        return (minX, minY, maxX, maxY);
+    }
+
+    /// <inheritdoc />
+    public override SketchSegment Clone()
+    {
+        var c = new LineSegment(X1, Y1, X2, Y2) { HWall = HWall, TWall = TWall, Name = Name };
+        foreach (var n in Nodes) c.Nodes.Add(new WallNode(n.X, n.Y));
+        return c;
+    }
+
+    /// <summary>Inserts a point at the nearest subsegment projection within the screen-space radius.</summary>
+    /// <param name="x">The cursor X coordinate in sketch space.</param><param name="y">The cursor Y coordinate in sketch space.</param>
+    /// <param name="zoom">The current view zoom.</param><param name="wallPx">The maximum hit distance in screen pixels.</param>
+    /// <returns>The inserted point index, or -1 if no subsegment is close enough.</returns>
+    public int InsertNodeNear(double x, double y, double zoom, double wallPx = 9)
+    {
+        double rad = wallPx / Math.Max(0.05, zoom);
+        var p = Chain(); int bestSeg = -1; double bestD = rad, bestT = 0;
+        for (int i = 0; i + 1 < p.Length; i++)
+        {
+            double dx = p[i+1].X - p[i].X, dy = p[i+1].Y - p[i].Y;
+            double len2 = dx*dx + dy*dy;
+            double t = len2 < 1e-9 ? 0 : Math.Clamp(((x-p[i].X)*dx+(y-p[i].Y)*dy)/len2, 0, 1);
+            double qx = p[i].X + t*dx - x, qy = p[i].Y + t*dy - y;
+            double d = Math.Sqrt(qx*qx + qy*qy);
+            if (d < bestD) { bestD = d; bestSeg = i; bestT = t; }
+        }
+        if (bestSeg < 0) return -1;
+        Nodes.Insert(bestSeg, new WallNode(
+            p[bestSeg].X + bestT*(p[bestSeg+1].X - p[bestSeg].X),
+            p[bestSeg].Y + bestT*(p[bestSeg+1].Y - p[bestSeg].Y)));
+        return bestSeg;
+    }
+
+    /// <summary>Finds the first longest subsegment.</summary>
+    /// <returns>The first point index of the longest subsegment.</returns>
+    public int LongestSegmentIndex()
+    {
+        var p = Chain(); int best = 0; double bl = -1;
+        for (int i = 0; i + 1 < p.Length; i++)
+        {
+            double l2 = (p[i+1].X-p[i].X)*(p[i+1].X-p[i].X) + (p[i+1].Y-p[i].Y)*(p[i+1].Y-p[i].Y);
+            if (l2 > bl) { bl = l2; best = i; }
+        }
+        return best;
+    }
+
+    /// <summary>Inserts a point at the midpoint of a subsegment.</summary>
+    /// <param name="seg">The subsegment index.</param>
+    /// <returns>The newly inserted wall node.</returns>
+    public WallNode InsertNodeMid(int seg)
+    {
+        var p = Chain(); seg = Math.Clamp(seg, 0, p.Length - 2);
+        var n = new WallNode(0.5*(p[seg].X+p[seg+1].X), 0.5*(p[seg].Y+p[seg+1].Y));
+        Nodes.Insert(seg, n);
+        return n;
+    }
+}
+
+/// <summary>A connected polyline sketch segment.</summary>
+public class PolylineSegment : SketchSegment
+{
+    /// <summary>Stores the ordered polyline points.</summary>
+    public List<(double X, double Y)> Points = new();
+    /// <summary>Stores the wall heat-transfer coefficient and ambient temperature.</summary>
+    public double HWall = 0.1, TWall = 20.0;
+    /// <summary>Stores the optional segment name.</summary>
+    public string Name = "";
+    /// <inheritdoc />
+    public override (double X, double Y)[] Chain() => Points.ToArray();
+    /// <inheritdoc />
+    public override (double MinX, double MinY, double MaxX, double MaxY) Bounds()
+    {
+        if (Points.Count == 0) return (0,0,0,0);
+        double minX=Points[0].X, minY=Points[0].Y, maxX=minX, maxY=minY;
+        foreach (var p in Points) { if(p.X<minX)minX=p.X; if(p.Y<minY)minY=p.Y; if(p.X>maxX)maxX=p.X; if(p.Y>maxY)maxY=p.Y; }
+        return (minX,minY,maxX,maxY);
+    }
+    /// <inheritdoc />
+    public override SketchSegment Clone()
+    {
+        var c = new PolylineSegment { HWall=HWall, TWall=TWall, Name=Name };
+        foreach (var p in Points) c.Points.Add(p);
+        return c;
+    }
+}
+
+/// <summary>A rectangular sketch segment.</summary>
+public class RectSegment : SketchSegment
+{
+    /// <summary>Stores the origin and dimensions of the rectangle.</summary>
+    public double X, Y, W, H;
+    /// <summary>Stores the wall heat-transfer coefficient and ambient temperature.</summary>
+    public double HWall = 0.1, TWall = 20.0;
+    /// <summary>Stores the optional segment name.</summary>
+    public string Name = "";
+    /// <inheritdoc />
+    public override (double X, double Y)[] Chain() => new[] {(X,Y),(X+W,Y),(X+W,Y+H),(X,Y+H),(X,Y)};
+    /// <inheritdoc />
+    public override (double MinX, double MinY, double MaxX, double MaxY) Bounds()
+        => (Math.Min(X,X+W), Math.Min(Y,Y+H), Math.Max(X,X+W), Math.Max(Y,Y+H));
+    /// <inheritdoc />
+    public override SketchSegment Clone() => new RectSegment { X=X, Y=Y, W=W, H=H, HWall=HWall, TWall=TWall, Name=Name };
+}
+
+/// <summary>A circle approximated by a closed chain of points.</summary>
+public class CircleSegment : SketchSegment
+{
+    /// <summary>Stores the center and radius of the circle.</summary>
+    public double CX, CY, Radius;
+    /// <summary>Stores the wall heat-transfer coefficient and ambient temperature.</summary>
+    public double HWall = 0.1, TWall = 20.0;
+    /// <summary>Stores the optional segment name.</summary>
+    public string Name = "";
+    const int DefaultSteps = 64;
+    /// <inheritdoc />
+    public override (double X, double Y)[] Chain()
+    {
+        var pts = new (double X, double Y)[DefaultSteps + 1];
+        for (int i = 0; i <= DefaultSteps; i++)
+        {
+            double a = 2 * Math.PI * i / DefaultSteps;
+            pts[i] = (CX + Radius * Math.Cos(a), CY + Radius * Math.Sin(a));
+        }
+        return pts;
+    }
+    /// <inheritdoc />
+    public override (double MinX, double MinY, double MaxX, double MaxY) Bounds()
+        => (CX-Radius, CY-Radius, CX+Radius, CY+Radius);
+    /// <inheritdoc />
+    public override SketchSegment Clone() => new CircleSegment { CX=CX, CY=CY, Radius=Radius, HWall=HWall, TWall=TWall, Name=Name };
+}
+
 /// <summary>Примитив-линия (отрезок) контура. Несёт параметры теплообмена через стенку.</summary>
 public class LineSeg
 {
@@ -134,6 +327,8 @@ public class Sketch
     public List<LineSeg> Lines = new();
     public List<FlowZone> Zones = new();
     public List<Gate> Gates = new();
+    /// <summary>Polymorphic segments, populated separately when reading legacy files that only contain Lines.</summary>
+    public List<SketchSegment> Segments = new();
     /// <summary>Неблокирующее примечание последнего BuildSolver (например, равные давления портов).</summary>
     public string? LastNote;
 
@@ -180,15 +375,17 @@ public class Sketch
     /// <param name="src">Sketch whose lines, zones, and gates replace the current contents.</param>
     public void ReplaceWith(Sketch src)
     {
+        Segments.Clear();
         Lines.Clear(); Zones.Clear(); Gates.Clear();
         foreach (var l in src.Lines) Lines.Add(l);
+        foreach (var s in src.Segments) Segments.Add(s.Clone());
         foreach (var z in src.Zones) Zones.Add(z);
         foreach (var g in src.Gates) Gates.Add(g);
         LastNote = null;
     }
 
     /// <summary>Clears all sketch contents and the last build note.</summary>
-    public void ClearAll() { Lines.Clear(); Zones.Clear(); Gates.Clear(); LastNote = null; }
+    public void ClearAll() { Segments.Clear(); Lines.Clear(); Zones.Clear(); Gates.Clear(); LastNote = null; }
 
     static double Dist(double ax, double ay, double bx, double by)
     { double dx = ax - bx, dy = ay - by; return Math.Sqrt(dx * dx + dy * dy); }
@@ -266,10 +463,11 @@ public class Sketch
         if (ValidatePorts() is { } vz) { warning = vz; return null; }
 
         // габарит по ВСЕМ точкам ломаной: узел за габаритом концов иначе был бы обрезан
-        double minX = Lines.Min(l => l.Chain().Min(p => p.X)) - 2 * cell;
-        double minY = Lines.Min(l => l.Chain().Min(p => p.Y)) - 2 * cell;
-        double maxX = Lines.Max(l => l.Chain().Max(p => p.X)) + 2 * cell;
-        double maxY = Lines.Max(l => l.Chain().Max(p => p.Y)) + 2 * cell;
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        foreach (var l in Lines) { var b = l.Chain(); foreach (var p in b) { if(p.X<minX)minX=p.X; if(p.Y<minY)minY=p.Y; if(p.X>maxX)maxX=p.X; if(p.Y>maxY)maxY=p.Y; } }
+        foreach (var s in Segments) { var b = s.Bounds(); if(b.MinX<minX)minX=b.MinX; if(b.MinY<minY)minY=b.MinY; if(b.MaxX>maxX)maxX=b.MaxX; if(b.MaxY>maxY)maxY=b.MaxY; }
+        if (minX == double.MaxValue) { warning = "Нет геометрии"; return null; }
+        minX -= 2*cell; minY -= 2*cell; maxX += 2*cell; maxY += 2*cell;
         int W = (int)((maxX - minX) / cell) + 3, H = (int)((maxY - minY) / cell) + 3;
         if (Rasterize(minX, minY, W, H, cell, out var solid, out var zoneCells, out var wallLine) is { } rz)
         { warning = rz; return null; }
@@ -290,6 +488,21 @@ public class Sketch
             int li = wallLine[k];
             if (li >= 0 && li < Lines.Count) { solver.WallH[k] = Lines[li].HWall; solver.WallT[k] = Lines[li].TWall; }
             else { solver.WallH[k] = 0; solver.WallT[k] = 0; }
+        }
+        // Negative wallLine values encode the corresponding new segment index.
+        for (int k = 0; k < wallLine.Length; k++)
+        {
+            int li = wallLine[k];
+            if (li >= 0) continue;
+            int si = -(li + 1);
+            if (si >= 0 && si < Segments.Count)
+            {
+                var seg = Segments[si];
+                solver.WallH[k] = seg switch { LineSegment ls => ls.HWall, PolylineSegment ps => ps.HWall,
+                                                RectSegment rs => rs.HWall, CircleSegment cs => cs.HWall, _ => 0 };
+                solver.WallT[k] = seg switch { LineSegment ls => ls.TWall, PolylineSegment ps => ps.TWall,
+                                                RectSegment rs => rs.TWall, CircleSegment cs => cs.TWall, _ => 0 };
+            }
         }
     }
 
@@ -339,6 +552,24 @@ public class Sketch
                 {
                     double t = (double)s / steps;
                     Mark(ax + (bx - ax) * t, ay + (by - ay) * t, li);
+                }
+            }
+        }
+
+        // New polymorphic segments are rasterized through their ordered point chains.
+        for (int si = 0; si < Segments.Count; si++)
+        {
+            var seg = Segments[si];
+            var pts = seg.Chain();
+            for (int s = 0; s + 1 < pts.Length; s++)
+            {
+                double ax = pts[s].X, ay = pts[s].Y, bx = pts[s+1].X, by = pts[s+1].Y;
+                double len = Math.Sqrt((bx-ax)*(bx-ax)+(by-ay)*(by-ay));
+                int steps = Math.Max(2, (int)(len / (cell * 0.5)));
+                for (int t = 0; t <= steps; t++)
+                {
+                    double f = (double)t / steps;
+                    Mark(ax + (bx-ax)*f, ay + (by-ay)*f, -(si + 1));
                 }
             }
         }
