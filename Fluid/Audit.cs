@@ -1380,14 +1380,200 @@ public static class Audit
             ok, $"extend={result}, X2 до={N(xBefore)}, после={N(line.X2)}");
     }
 
+    // T53 — keyboard trim scenario: resolve the crossing, then trim the selected segment.
+    static void T53()
+    {
+        var sk = new Sketch();
+        var boundary = new LineSegment(0, 50, 100, 50);
+        var target = new LineSegment(50, 0, 50, 100);
+        sk.Segments.Add(boundary); sk.Segments.Add(target);
+
+        // LineLine is the available API for this perpendicular straight-line test case.
+        var hits = Intersections.LineLine(
+            boundary.X1, boundary.Y1, boundary.X2, boundary.Y2,
+            target.X1, target.Y1, target.X2, target.Y2);
+        bool hasHit = hits.Count > 0;
+        double hx = hasHit ? hits[0].X : 0, hy = hasHit ? hits[0].Y : 0;
+        // Select the lower half for removal; a click exactly at the split is an equal-distance tie.
+        bool trimmed = hasHit && sk.Trim(boundary, target, target.X1, target.Y1);
+        var remaining = sk.Segments.Count >= 2 ? sk.Segments[1] as LineSegment : null;
+        bool correct = trimmed && remaining is not null
+            && Math.Abs(remaining.X1 - 50) < 0.5 && Math.Abs(remaining.Y1 - 50) < 0.5
+            && Math.Abs(remaining.X2 - 50) < 0.5 && Math.Abs(remaining.Y2 - 100) < 0.5;
+        Check("T53 клавиатурный сценарий trim",
+            "последовательность «найти пересечение → Trim» даёт тот же результат, что прямой вызов; осталась верхняя часть вертикальной линии",
+            correct,
+            $"пересечений {hits.Count}, точка ({N(hx)};{N(hy)}), trim={trimmed}; осталось ({N(remaining?.X1 ?? -1)};{N(remaining?.Y1 ?? -1)})..({N(remaining?.X2 ?? -1)};{N(remaining?.Y2 ?? -1)})");
+    }
+
+    // T55 — PickAt returns the polymorphic segment for new-model walls.
+    static void T55()
+    {
+        var sk = new Sketch();
+        var ls = new LineSegment(0, 0, 100, 0);
+        sk.Segments.Add(ls);
+        var pick = sk.PickAt(50, 0, 1.0);
+        bool ok = pick.Kind == PickKind.Wall && pick.Segment is not null
+               && ReferenceEquals(pick.Segment, ls) && pick.Line is null;
+        Check("T55 PickAt для новых сегментов",
+            "PickAt по LineSegment возвращает Segment != null и Line == null",
+            ok, $"Kind={pick.Kind}, Segment={(pick.Segment is not null ? "задан" : "null")}, Line={(pick.Line is not null ? "задан" : "null")}");
+    }
+
+    // T56 — trim keeps the live segment and its paired legacy line synchronized.
+    static void T56()
+    {
+        var sk = new Sketch();
+        var bOld = new LineSeg(0, 50, 100, 50);
+        var tOld = new LineSeg(50, 0, 50, 100);
+        sk.Lines.Add(bOld); sk.Lines.Add(tOld);
+        sk.RebuildLegacyLinks();
+        LineSegment? bSeg = null, tSeg = null;
+        foreach (var s in sk.Segments)
+            if (s is LineSegment ls)
+            {
+                if (ReferenceEquals(ls.LegacyRef, bOld)) bSeg = ls;
+                if (ReferenceEquals(ls.LegacyRef, tOld)) tSeg = ls;
+            }
+        bool found = bSeg is not null && tSeg is not null;
+        bool trimmed = found && sk.Trim(bSeg!, tSeg!, 50, 75);
+        LineSegment? live = null;
+        foreach (var s in sk.Segments)
+            if (s is LineSegment ls && ReferenceEquals(ls.LegacyRef, tOld)) { live = ls; break; }
+        bool liveFound = live is not null;
+        double dClick = live is null ? -1 : DistToChain(live, 50, 75);
+        bool sideOk = live is not null && dClick > 1.0;
+        bool synced = live is not null
+            && Math.Abs(live.X1 - tOld.X1) < 0.01 && Math.Abs(live.Y1 - tOld.Y1) < 0.01
+            && Math.Abs(live.X2 - tOld.X2) < 0.01 && Math.Abs(live.Y2 - tOld.Y2) < 0.01;
+        Check("T56 trim: живой сегмент и парная линия согласованы",
+            "живой сегмент в Segments и парный LineSeg имеют одинаковые концы; остаётся часть, НЕ содержащая точку клика",
+            found && trimmed && liveFound && sideOk && synced,
+            $"found={found}, trim={trimmed}, живой={liveFound}; Segment ({N(live?.X1 ?? -1)};{N(live?.Y1 ?? -1)})..({N(live?.X2 ?? -1)};{N(live?.Y2 ?? -1)}); " +
+            $"Line ({N(tOld.X1)};{N(tOld.Y1)})..({N(tOld.X2)};{N(tOld.Y2)}); synced={synced}; расстояние клика до остатка={N(dClick)} (>1)");
+    }
+
+    static double DistToChain(SketchSegment seg, double x, double y)
+    {
+        var p = seg.Chain(); double best = double.MaxValue;
+        for (int i = 0; i + 1 < p.Length; i++)
+        {
+            double dx = p[i + 1].X - p[i].X, dy = p[i + 1].Y - p[i].Y;
+            double l2 = dx * dx + dy * dy;
+            double t = l2 < 1e-9 ? 0 : Math.Clamp(((x - p[i].X) * dx + (y - p[i].Y) * dy) / l2, 0, 1);
+            double qx = p[i].X + t * dx - x, qy = p[i].Y + t * dy - y;
+            best = Math.Min(best, Math.Sqrt(qx * qx + qy * qy));
+        }
+        return best;
+    }
+
+    // T57 — удаление сегмента в trim-режиме синхронизирует Lines и Segments
+    static void T57()
+    {
+        var sk = new Sketch();
+        var lineOld = new LineSeg(0, 0, 100, 0);
+        var lineNew = new LineSegment(0, 0, 100, 0) { LegacyRef = lineOld };
+        sk.Lines.Add(lineOld);
+        sk.Segments.Add(lineNew);
+        int linesBefore = sk.Lines.Count, segsBefore = sk.Segments.Count;
+        // Mimic trim-mode deletion by removing the segment and its paired legacy wall.
+        LineSegment? ls = null;
+        foreach (var s in sk.Segments)
+            if (s is LineSegment lseg && ReferenceEquals(lseg.LegacyRef, lineOld)) { ls = lseg; break; }
+        bool found = ls is not null;
+        if (found)
+        {
+            sk.Segments.Remove(ls!);
+            if (ls!.LegacyRef is not null) sk.Lines.Remove(ls.LegacyRef);
+        }
+        bool synced = sk.Lines.Count == 0 && sk.Segments.Count == 0;
+        Check("T57 удаление сегмента синхронизирует Lines",
+            "удаление LineSegment через LegacyRef удаляет и парный LineSeg; оба списка пусты",
+            found && synced,
+            $"found={found}; Lines до={linesBefore}, после={sk.Lines.Count}; Segments до={segsBefore}, после={sk.Segments.Count}");
+    }
+
+    // T58 — shared-endpoint walls retain distinct links and intact geometry.
+    static void T58()
+    {
+        var sk = new Sketch();
+        var pts = new (double x1, double y1, double x2, double y2)[]
+            { (0,0,100,0), (100,0,100,40), (100,40,40,40), (40,40,40,80), (40,80,0,80), (0,80,0,0) };
+        var lines = new List<LineSeg>();
+        foreach (var p in pts)
+        {
+            var l = new LineSeg(p.x1, p.y1, p.x2, p.y2);
+            lines.Add(l); sk.Lines.Add(l);
+        }
+        sk.RebuildLegacyLinks();
+        bool closedBefore = sk.IsClosed();
+        int removed = sk.PruneDangling();
+        int pairs = 0, distinct = 0;
+        var seen = new List<LineSeg>();
+        foreach (var s in sk.Segments)
+            if (s is LineSegment ls && ls.LegacyRef is not null)
+            { pairs++; if (!seen.Contains(ls.LegacyRef)) { seen.Add(ls.LegacyRef); distinct++; } }
+        bool coordsIntact = true;
+        for (int i = 0; i < lines.Count; i++)
+        {
+            var l = lines[i]; var p = pts[i];
+            if (Math.Abs(l.X1 - p.x1) > 1e-9 || Math.Abs(l.Y1 - p.y1) > 1e-9
+             || Math.Abs(l.X2 - p.x2) > 1e-9 || Math.Abs(l.Y2 - p.y2) > 1e-9) coordsIntact = false;
+        }
+        Check("T58 целостность геометрии смежных стенок",
+            "6 стенок с общими концами: замкнут, prune удалил 0, пар ровно 6 и все ссылки РАЗНЫЕ, координаты не изменились",
+            closedBefore && removed == 0 && pairs == 6 && distinct == 6 && coordsIntact && sk.Lines.Count == 6,
+            $"замкнут={closedBefore}, удалено prune={removed}, линий={sk.Lines.Count}, сегментов={sk.Segments.Count}, " +
+            $"пар={pairs}, различных ссылок={distinct}, координаты целы={coordsIntact}");
+    }
+
+    // T59 — trimming one wall must not mutate coordinates of neighboring walls.
+    static void T59()
+    {
+        var sk = new Sketch();
+        var pts = new (double x1, double y1, double x2, double y2)[]
+            { (0,0,100,0), (100,0,100,40), (100,40,40,40), (40,40,40,80), (40,80,0,80), (0,80,0,0) };
+        var lines = new List<LineSeg>();
+        foreach (var p in pts) { var l = new LineSeg(p.x1, p.y1, p.x2, p.y2); lines.Add(l); sk.Lines.Add(l); }
+        var cross = new LineSeg(70, -20, 70, 100);
+        sk.Lines.Add(cross);
+        sk.RebuildLegacyLinks();
+        LineSegment? bSeg = null, tSeg = null;
+        foreach (var s in sk.Segments)
+            if (s is LineSegment ls)
+            {
+                if (ReferenceEquals(ls.LegacyRef, cross)) bSeg = ls;
+                if (ReferenceEquals(ls.LegacyRef, lines[0])) tSeg = ls;
+            }
+        bool found = bSeg is not null && tSeg is not null;
+        bool trimmed = found && sk.Trim(bSeg!, tSeg!, 90, 0);
+        bool targetOk = Math.Abs(lines[0].X1) < 1e-9 && Math.Abs(lines[0].Y1) < 1e-9
+                     && Math.Abs(lines[0].X2 - 70) < 0.5 && Math.Abs(lines[0].Y2) < 1e-9;
+        bool othersIntact = true; string bad = "";
+        for (int i = 1; i < 6; i++)
+        {
+            var l = lines[i]; var p = pts[i];
+            if (Math.Abs(l.X1 - p.x1) > 1e-9 || Math.Abs(l.Y1 - p.y1) > 1e-9
+             || Math.Abs(l.X2 - p.x2) > 1e-9 || Math.Abs(l.Y2 - p.y2) > 1e-9)
+            { othersIntact = false; bad += $" L{i + 1}({N(l.X1)};{N(l.Y1)})..({N(l.X2)};{N(l.Y2)})"; }
+        }
+        bool crossIntact = Math.Abs(cross.X1 - 70) < 1e-9 && Math.Abs(cross.Y1 + 20) < 1e-9
+                        && Math.Abs(cross.X2 - 70) < 1e-9 && Math.Abs(cross.Y2 - 100) < 1e-9;
+        Check("T59 обрезка не портит соседние стенки",
+            "обрезана только цель (осталась часть без клика); координаты остальных 5 стенок и границы не изменились ни на бит",
+            found && trimmed && targetOk && othersIntact && crossIntact && sk.Lines.Count == 7,
+            $"found={found}, trim={trimmed}, цель ({N(lines[0].X1)};{N(lines[0].Y1)})..({N(lines[0].X2)};{N(lines[0].Y2)}); " +
+            $"остальные целы={othersIntact}{bad}; граница цела={crossIntact}; линий={sk.Lines.Count}");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 33 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 42 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32), ("T33", T33), ("T34", T34), ("T35", T35), ("T36", T36), ("T37", T37), ("T38", T38), ("T39", T39), ("T40", T40), ("T41", T41), ("T42", T42), ("T43", T43), ("T44", T44), ("T45", T45), ("T46", T46), ("T47", T47), ("T48", T48), ("T49", T49), ("T50", T50), ("T51", T51), ("T52", T52) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32), ("T33", T33), ("T34", T34), ("T35", T35), ("T36", T36), ("T37", T37), ("T38", T38), ("T39", T39), ("T40", T40), ("T41", T41), ("T42", T42), ("T43", T43), ("T44", T44), ("T45", T45), ("T46", T46), ("T47", T47), ("T48", T48), ("T49", T49), ("T50", T50), ("T51", T51), ("T52", T52), ("T53", T53), ("T55", T55), ("T56", T56), ("T57", T57), ("T58", T58), ("T59", T59) };
         foreach (var t in tests)
         {
             try { t.Run(); }

@@ -16,6 +16,8 @@ public struct PickTarget
 {
     public PickKind Kind;
     public LineSeg? Line;
+    /// <summary>Stores the polymorphic segment hit when the wall uses the new sketch model.</summary>
+    public SketchSegment? Segment;
     public int Index;          // индекс промежуточного узла в Line.Nodes
     public FlowZone? Zone;
 }
@@ -67,6 +69,9 @@ public class LineSegment : SketchSegment
     public double HWall = 0.1, TWall = 20.0;
     /// <summary>Stores the optional segment name.</summary>
     public string Name = "";
+    /// <summary>References the paired legacy wall so edits can keep both sketch models synchronized.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public LineSeg? LegacyRef;
     /// <summary>Stores intermediate points in chain order.</summary>
     public List<WallNode> Nodes = new();
 
@@ -690,9 +695,37 @@ public class Sketch
             if (x >= Math.Min(zz.X1, zz.X2) && x <= Math.Max(zz.X1, zz.X2)
                 && y >= Math.Min(zz.Y1, zz.Y2) && y <= Math.Max(zz.Y1, zz.Y2))
                 return new PickTarget { Kind = PickKind.Zone, Zone = zz };
-        LineSeg? best = null; double bd = rWall;
-        foreach (var l in Lines) { double d = DistToSeg(x, y, l); if (d < bd) { bd = d; best = l; } }
-        return best is null ? new PickTarget { Kind = PickKind.None } : new PickTarget { Kind = PickKind.Wall, Line = best };
+        double bestDistance = rWall;
+        var best = new PickTarget { Kind = PickKind.None };
+        foreach (var l in Lines)
+        {
+            double d = DistToSeg(x, y, l);
+            if (d < bestDistance)
+            {
+                bestDistance = d;
+                best = new PickTarget { Kind = PickKind.Wall, Line = l };
+            }
+        }
+        foreach (var segment in Segments)
+        {
+            // Chain() is the shared picking representation for straight and curved polymorphic geometry.
+            var chain = segment.Chain();
+            for (int i = 0; i + 1 < chain.Length; i++)
+            {
+                double dx = chain[i + 1].X - chain[i].X, dy = chain[i + 1].Y - chain[i].Y;
+                double lengthSquared = dx * dx + dy * dy;
+                double t = lengthSquared < 1e-9 ? 0
+                    : Math.Clamp(((x - chain[i].X) * dx + (y - chain[i].Y) * dy) / lengthSquared, 0, 1);
+                double qx = chain[i].X + t * dx - x, qy = chain[i].Y + t * dy - y;
+                double d = Math.Sqrt(qx * qx + qy * qy);
+                if (d < bestDistance)
+                {
+                    bestDistance = d;
+                    best = new PickTarget { Kind = PickKind.Wall, Segment = segment };
+                }
+            }
+        }
+        return best;
     }
 
     /// <summary>Splits a line, arc, or circle at the nearest point to the supplied coordinates.</summary>
@@ -781,14 +814,180 @@ public class Sketch
             var arc2 = new ArcSegment { CX = circle.CX, CY = circle.CY, Radius = circle.Radius, StartAngle = a2, EndAngle = a1,
                 HWall = circle.HWall, TWall = circle.TWall, Name = circle.Name };
             Segments[index] = ChainDistance(arc1, clickX, clickY) > ChainDistance(arc2, clickX, clickY) ? arc1 : arc2;
+            if (boundary is LineSegment circleBoundary) SyncSegmentToLine(circleBoundary);
             return true;
         }
 
         var (left, right) = SplitAt(target, hit.X, hit.Y);
         if (left is null || right is null) return false;
         double leftDistance = ChainDistance(left, clickX, clickY), rightDistance = ChainDistance(right, clickX, clickY);
-        Segments[index] = leftDistance < rightDistance ? right : left;
+        var retained = leftDistance < rightDistance ? right : left;
+        if (target is LineSegment originalLine && retained is LineSegment retainedLine)
+            retainedLine.LegacyRef = originalLine.LegacyRef;
+        Segments[index] = retained;
+        if (retained is LineSegment targetLine) SyncSegmentToLine(targetLine);
+        if (boundary is LineSegment boundaryLine) SyncSegmentToLine(boundaryLine);
         return true;
+    }
+
+    /// <summary>Trims a legacy target wall through the polymorphic API and synchronizes its retained geometry.</summary>
+    /// <param name="boundary">The polymorphic segment used as the trimming boundary.</param>
+    /// <param name="target">The legacy wall to trim.</param>
+    /// <param name="clickX">The X coordinate selecting the side to remove.</param>
+    /// <param name="clickY">The Y coordinate selecting the side to remove.</param>
+    /// <returns>True if the target was replaced by its retained portion.</returns>
+    public bool Trim(SketchSegment boundary, LineSeg target, double clickX, double clickY)
+    {
+        if (boundary is null || target is null) return false;
+        return TrimLegacyTarget(boundary, target, clickX, clickY);
+    }
+
+    /// <summary>Trim legacy walls by delegating to matching polymorphic segments.</summary>
+    /// <param name="boundary">The legacy wall used as the trimming boundary.</param>
+    /// <param name="target">The legacy wall to trim.</param>
+    /// <param name="clickX">The X coordinate selecting the side to remove.</param>
+    /// <param name="clickY">The Y coordinate selecting the side to remove.</param>
+    /// <returns>True if the target was trimmed.</returns>
+    /// <exception cref="System.ArgumentNullException">Thrown when a required segment is null.</exception>
+    public bool Trim(LineSeg boundary, LineSeg target, double clickX, double clickY)
+    {
+        // Match by endpoint coordinates so the legacy API uses the same geometry as the UI.
+        SketchSegment? bSeg = null, tSeg = null;
+        foreach (var s in Segments)
+        {
+            if (s is LineSegment ls)
+            {
+                if (Math.Abs(ls.X1 - boundary.X1) < 0.01 && Math.Abs(ls.Y1 - boundary.Y1) < 0.01
+                    && Math.Abs(ls.X2 - boundary.X2) < 0.01 && Math.Abs(ls.Y2 - boundary.Y2) < 0.01)
+                    bSeg = s;
+                if (Math.Abs(ls.X1 - target.X1) < 0.01 && Math.Abs(ls.Y1 - target.Y1) < 0.01
+                    && Math.Abs(ls.X2 - target.X2) < 0.01 && Math.Abs(ls.Y2 - target.Y2) < 0.01)
+                    tSeg = s;
+            }
+        }
+        if (bSeg is not null && tSeg is not null)
+        {
+            bool ok = Trim(bSeg, tSeg, clickX, clickY);
+            if (ok) SyncSegmentToLine(bSeg as LineSegment);
+            if (ok) SyncSegmentToLine(tSeg as LineSegment);
+            return ok;
+        }
+        // Older sketches may not yet have matching polymorphic segments.
+        var tempB = new LineSegment(boundary.X1, boundary.Y1, boundary.X2, boundary.Y2)
+            { HWall = boundary.HWall, TWall = boundary.TWall, Name = boundary.Name ?? "" };
+        var tempT = new LineSegment(target.X1, target.Y1, target.X2, target.Y2)
+            { HWall = target.HWall, TWall = target.TWall, Name = target.Name ?? "" };
+        return Trim(tempB, tempT, clickX, clickY);
+    }
+
+    /// <summary>Synchronizes a line segment with its directly paired legacy wall after trimming or editing.</summary>
+    /// <param name="ls">The line segment whose geometry and wall properties are copied.</param>
+    void SyncSegmentToLine(LineSegment? ls)
+    {
+        if (ls is null) return;
+        var l = ls.LegacyRef;
+        if (l is null) return;
+        l.X1 = ls.X1; l.Y1 = ls.Y1; l.X2 = ls.X2; l.Y2 = ls.Y2;
+        l.HWall = ls.HWall; l.TWall = ls.TWall; l.Name = ls.Name ?? "";
+        l.Nodes.Clear();
+        foreach (var n in ls.Nodes) l.Nodes.Add(new WallNode(n.X, n.Y));
+    }
+
+    /// <summary>Restores legacy links once after JSON loading, where LegacyRef is not serialized.
+    /// Coordinate matching is restricted to this pre-mutation restoration and checks both endpoints.</summary>
+    public void RebuildLegacyLinks()
+    {
+        var keep = new List<SketchSegment>();
+        var used = new List<LineSeg>();
+        foreach (var l in Lines)
+        {
+            LineSegment? match = null;
+            foreach (var s in Segments)
+                if (s is LineSegment ls
+                    && !used.Contains(ls.LegacyRef!)
+                    && Math.Abs(ls.X1 - l.X1) < 0.01 && Math.Abs(ls.Y1 - l.Y1) < 0.01
+                    && Math.Abs(ls.X2 - l.X2) < 0.01 && Math.Abs(ls.Y2 - l.Y2) < 0.01)
+                { match = ls; break; }
+            if (match is null)
+            {
+                match = new LineSegment(l.X1, l.Y1, l.X2, l.Y2)
+                    { HWall = l.HWall, TWall = l.TWall, Name = l.Name ?? "" };
+                foreach (var n in l.Nodes) match.Nodes.Add(new WallNode(n.X, n.Y));
+            }
+            match.LegacyRef = l;
+            used.Add(l);
+            keep.Add(match);
+        }
+        foreach (var s in Segments) if (s is not LineSegment) keep.Add(s);
+        Segments.Clear();
+        foreach (var s in keep) Segments.Add(s);
+    }
+
+    /// <summary>Trims a polymorphic target against a legacy boundary wall.</summary>
+    /// <param name="boundary">The legacy wall used as the trimming boundary.</param>
+    /// <param name="target">The segment to trim; it must be stored in <see cref="Segments"/>.</param>
+    /// <param name="clickX">The X coordinate selecting the side to remove.</param>
+    /// <param name="clickY">The Y coordinate selecting the side to remove.</param>
+    /// <returns>True if the target was replaced by its retained portion.</returns>
+    public bool Trim(LineSeg boundary, SketchSegment target, double clickX, double clickY)
+    {
+        if (boundary is null || target is null) return false;
+        return Trim(ToLineSegment(boundary), target, clickX, clickY);
+    }
+
+    bool TrimLegacyTarget(SketchSegment boundary, LineSeg target, double clickX, double clickY)
+    {
+        var targetSegment = FindLegacySegment(target);
+        bool addedTemporary = targetSegment is null;
+        targetSegment ??= ToLineSegment(target);
+        if (addedTemporary) Segments.Add(targetSegment);
+        int targetIndex = Segments.IndexOf(targetSegment);
+
+        bool trimmed = Trim(boundary, targetSegment, clickX, clickY);
+        if (!trimmed)
+        {
+            if (addedTemporary && targetIndex >= 0 && targetIndex < Segments.Count
+                && ReferenceEquals(Segments[targetIndex], targetSegment))
+                Segments.RemoveAt(targetIndex);
+            return false;
+        }
+
+        if (targetIndex >= 0 && targetIndex < Segments.Count && Segments[targetIndex] is LineSegment retained)
+        {
+            CopyToLegacyLine(retained, target);
+            if (addedTemporary && ReferenceEquals(Segments[targetIndex], retained))
+                Segments.RemoveAt(targetIndex);
+        }
+        return true;
+    }
+
+    static LineSegment ToLineSegment(LineSeg source)
+    {
+        var segment = new LineSegment(source.X1, source.Y1, source.X2, source.Y2)
+        {
+            HWall = source.HWall, TWall = source.TWall, Name = source.Name ?? ""
+        };
+        foreach (var node in source.Nodes) segment.Nodes.Add(new WallNode(node.X, node.Y));
+        return segment;
+    }
+
+    LineSegment? FindLegacySegment(LineSeg source)
+    {
+        foreach (var segment in Segments)
+            if (segment is LineSegment line
+                && line.X1 == source.X1 && line.Y1 == source.Y1
+                && line.X2 == source.X2 && line.Y2 == source.Y2)
+                return line;
+        return null;
+    }
+
+    static void CopyToLegacyLine(LineSegment source, LineSeg destination)
+    {
+        destination.X1 = source.X1; destination.Y1 = source.Y1;
+        destination.X2 = source.X2; destination.Y2 = source.Y2;
+        destination.HWall = source.HWall; destination.TWall = source.TWall; destination.Name = source.Name;
+        destination.Nodes.Clear();
+        foreach (var node in source.Nodes) destination.Nodes.Add(new WallNode(node.X, node.Y));
     }
 
     /// <summary>Reports whether a segment can be extended; extension is deferred to the next implementation round.</summary>

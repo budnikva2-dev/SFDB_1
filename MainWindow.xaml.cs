@@ -945,6 +945,13 @@ public partial class MainWindow : Window
     {
         lineViews[l] = MakeLineView(l);
         sketch.Lines.Add(l);
+        // Keep the legacy calculation model and polymorphic drawing/trim model in sync.
+        var seg = new SFDB_1.Fluid.LineSegment(l.X1, l.Y1, l.X2, l.Y2)
+            { HWall = l.HWall, TWall = l.TWall, Name = l.Name ?? "" };
+        foreach (var n in l.Nodes) seg.Nodes.Add(new WallNode(n.X, n.Y));
+        sketch.Segments.Add(seg);
+        seg.LegacyRef = l;
+        segmentViews[seg] = MakeSegmentView(seg);
         UpdateContourChip();
     }
 
@@ -1504,6 +1511,28 @@ public partial class MainWindow : Window
         }
         if (e.Key == Key.Delete)
         {
+            if (trimBoundary is not null)
+            {
+                var wp = Mouse.GetPosition(View);
+                var world = ScreenToWorld(wp);
+                var pick = sketch.PickAt(world.X, world.Y, zoom);
+                if (pick.Kind == PickKind.Wall && pick.Segment is not null
+                    && !ReferenceEquals(pick.Segment, trimBoundary))
+                {
+                    sketch.Segments.Remove(pick.Segment);
+                    if (segmentViews.Remove(pick.Segment, out var sv)) Scene.Children.Remove(sv);
+                    if (pick.Segment is SFDB_1.Fluid.LineSegment ls && ls.LegacyRef is not null)
+                    {
+                        sketch.Lines.Remove(ls.LegacyRef);
+                        if (lineViews.Remove(ls.LegacyRef, out var lv)) Scene.Children.Remove(lv);
+                    }
+                    trimBoundary = null;
+                    InvalidateResults("Сегмент удалён (trim-режим)");
+                    Status.Foreground = Brushes.LightGreen;
+                    Status.Text = "Сегмент удалён · нажмите ▶ ПУСК для расчёта";
+                    e.Handled = true; return;
+                }
+            }
             if (weldGroup is not null)
             {
                 Status.Foreground = Brushes.Orange;
@@ -1515,7 +1544,7 @@ public partial class MainWindow : Window
         }
         if (!GeometryEditable)
         {
-            if (e.Key is Key.W or Key.J or Key.Tab or Key.Insert or Key.Delete or Key.Left or Key.Right or Key.Up or Key.Down)
+            if (e.Key is Key.W or Key.J or Key.Tab or Key.Insert or Key.Delete or Key.T or Key.Enter or Key.Left or Key.Right or Key.Up or Key.Down)
             { EnterConstructorIfAllowed(); e.Handled = true; }
             return;
         }
@@ -1525,13 +1554,153 @@ public partial class MainWindow : Window
         {
             case Key.W: CycleWall(); e.Handled = true; return;
             case Key.J: CycleWeld(); e.Handled = true; return;
-            case Key.Tab: CycleNode(); e.Handled = true; return;
+            case Key.Tab:
+                if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+                {
+                    if (trimBoundary is null)
+                    {
+                        Status.Foreground = Brushes.Orange;
+                        Status.Text = "Trim: сначала выберите границу (T)";
+                        e.Handled = true; return;
+                    }
+                    CycleTrimTarget();
+                    e.Handled = true; return;
+                }
+                CycleNode(); e.Handled = true; return;
             case Key.Insert: InsertNodeByKey(); e.Handled = true; return;
             case Key.Left: MoveActiveOrWeld(-step, 0); e.Handled = true; return;
             case Key.Right: MoveActiveOrWeld(step, 0); e.Handled = true; return;
             case Key.Up: MoveActiveOrWeld(0, -step); e.Handled = true; return;
             case Key.Down: MoveActiveOrWeld(0, step); e.Handled = true; return;
+            case Key.Enter:
+                if (trimBoundary is null)
+                {
+                    Status.Foreground = Brushes.Orange;
+                    Status.Text = "Trim: сначала выберите границу (T)";
+                    e.Handled = true; return;
+                }
+                goto case Key.T;
+            case Key.T:
+                if (!GeometryEditable) { EnterConstructorIfAllowed(); e.Handled = true; return; }
+                if (trimBoundary is null)
+                {
+                    var wp = Mouse.GetPosition(View);
+                    var world = ScreenToWorld(wp);
+                    var pick = sketch.PickAt(world.X, world.Y, zoom);
+                    if (pick.Kind == PickKind.Wall && pick.Segment is not null)
+                    {
+                        trimBoundary = pick.Segment;
+                        Status.Foreground = Brushes.LightGreen;
+                        Status.Text = "Trim: граница выбрана · Shift+Tab — цель, Enter/T — обрезать, Esc — снять";
+                    }
+                    else
+                    {
+                        Status.Foreground = Brushes.Orange;
+                        Status.Text = "Trim: кликните по стенке-границе или выберите её мышью";
+                    }
+                }
+                else
+                {
+                    var wp = Mouse.GetPosition(View);
+                    var world = ScreenToWorld(wp);
+                    var pick = sketch.PickAt(world.X, world.Y, zoom);
+                    if (pick.Kind == PickKind.Wall && pick.Segment is not null
+                        && !ReferenceEquals(pick.Segment, trimBoundary))
+                    {
+                        var hits = FindTrimIntersections(trimBoundary, pick.Segment);
+                        if (hits.Count > 0)
+                        {
+                            var best = NearestHitToCenter(hits, pick.Segment);
+                            bool ok = sketch.Trim(trimBoundary, pick.Segment, best.X, best.Y);
+                            if (ok)
+                            {
+                                RebuildAllSegmentViews();
+                                InvalidateResults("Trim выполнен (клавиатура)");
+                                Status.Foreground = Brushes.LightGreen;
+                                Status.Text = $"Сегмент обрезан в ({best.X:F0};{best.Y:F0}) · нажмите ▶ ПУСК для расчёта";
+                            }
+                            else
+                            {
+                                Status.Foreground = Brushes.Orange;
+                                Status.Text = "Trim не выполнен: разрезание не удалось";
+                            }
+                        }
+                        else
+                        {
+                            Status.Foreground = Brushes.Orange;
+                            Status.Text = "Trim: пересечение границы и цели не найдено";
+                        }
+                    }
+                    else
+                    {
+                        Status.Foreground = Brushes.Orange;
+                        Status.Text = "Trim: выберите цель (Shift+Tab) или снимите режим (Esc)";
+                    }
+                }
+                e.Handled = true; return;
         }
+    }
+
+    void CycleTrimTarget()
+    {
+        if (trimBoundary is null) return;
+        var candidates = new List<SketchSegment>();
+        foreach (var seg in sketch.Segments)
+            if (!ReferenceEquals(seg, trimBoundary) && FindTrimIntersections(trimBoundary, seg).Count > 0)
+                candidates.Add(seg);
+        if (candidates.Count == 0)
+        {
+            Status.Foreground = Brushes.Orange;
+            Status.Text = "Trim: нет сегментов, пересекающих выбранную границу";
+            return;
+        }
+        Status.Foreground = Brushes.LightGreen;
+        Status.Text = $"Trim: {candidates.Count} целей · Shift+Tab — следующая, Enter/T — обрезать";
+    }
+
+    static List<(double X, double Y)> FindTrimIntersections(SketchSegment boundary, SketchSegment target)
+    {
+        var hits = new List<(double X, double Y)>();
+        var boundaryChain = boundary.Chain();
+        var targetChain = target.Chain();
+        for (int i = 0; i + 1 < boundaryChain.Length; i++)
+            for (int j = 0; j + 1 < targetChain.Length; j++)
+                hits.AddRange(SFDB_1.Fluid.Intersections.LineLine(
+                    boundaryChain[i].X, boundaryChain[i].Y, boundaryChain[i + 1].X, boundaryChain[i + 1].Y,
+                    targetChain[j].X, targetChain[j].Y, targetChain[j + 1].X, targetChain[j + 1].Y));
+        return hits;
+    }
+
+    static (double X, double Y) NearestHitToCenter(List<(double X, double Y)> hits, SketchSegment seg)
+    {
+        var chain = seg.Chain();
+        double cx = 0, cy = 0;
+        foreach (var p in chain) { cx += p.X; cy += p.Y; }
+        cx /= chain.Length; cy /= chain.Length;
+        var best = hits[0]; double bd = (best.X-cx)*(best.X-cx)+(best.Y-cy)*(best.Y-cy);
+        foreach (var h in hits)
+        {
+            double d = (h.X-cx)*(h.X-cx)+(h.Y-cy)*(h.Y-cy);
+            if (d < bd) { bd = d; best = h; }
+        }
+        return best;
+    }
+
+    void RebuildAllSegmentViews()
+    {
+        segmentViews.Clear();
+        foreach (var v in Scene.Children.OfType<Shape>().Where(s => Canvas.GetZIndex(s) == 2).ToList())
+            Scene.Children.Remove(v);
+        foreach (var seg in sketch.Segments)
+        {
+            var view = new Polyline { Stroke = Brushes.White, StrokeThickness = 1.6 / zoom };
+            foreach (var p in seg.Chain()) view.Points.Add(new Point(p.X, p.Y));
+            Canvas.SetZIndex(view, 2);
+            Scene.Children.Add(view);
+            segmentViews[seg] = view;
+        }
+        lineViews.Clear();
+        foreach (var l in sketch.Lines) lineViews[l] = MakeLineView(l);
     }
 
     void Undo_Click(object s, RoutedEventArgs e)
@@ -1939,6 +2108,7 @@ public partial class MainWindow : Window
             ClearNodeEdit();
             // The model replaces sketch contents (B7); the window only rebuilds the views.
             sketch.ReplaceWith(loaded);
+            sketch.RebuildLegacyLinks();   // Restore links omitted by JSON serialization.
             foreach (var l in sketch.Lines) lineViews[l] = MakeLineView(l);
             foreach (var seg in sketch.Segments) segmentViews[seg] = MakeSegmentView(seg);
             foreach (var z in sketch.Zones) zoneViews[z] = MakeZoneView(z);
