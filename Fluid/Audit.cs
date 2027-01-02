@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
@@ -469,14 +470,58 @@ public static class Audit
             ok, $"расхождений {bad}, частиц {sn?.Particles.Length ?? -1}/{s.Particles.Count}, SimTime {N(s.SimTime)}");
     }
 
+    // T15 — снимок ИЗОЛИРОВАН: порча рабочих полей после публикации его не меняет
+    static void T15()
+    {
+        var s = New(10, 7, 4, 2, 3, 4);
+        for (int i = 2; i <= 8; i++) s.U[Ui(s, i, 3)] = 2f;
+        s.StepAdaptive(0.004, 24);
+        var sn = s.Snap;
+        if (sn is null) { Check("T15 снимок изолирован", "снимок — глубокая копия", false, "Snap = null"); return; }
+        int k = Ci(s, 5, 3);
+        float cu0 = sn.CU[k], cv0 = sn.CV[k], p0 = sn.P[k], t0 = sn.T[k], r0 = sn.Rho[k], f00 = sn.F[0][k];
+        int np = sn.Particles.Length;
+        s.CU[k] += 1f; s.CV[k] += 1f; s.P[k] += 100f; s.T[k] += 10f; s.Rho[k] += 1f; s.F[0][k] += 0.5f;
+        s.Particles.Add((0f, 0f));
+        bool ok = sn.CU[k] == cu0 && sn.CV[k] == cv0 && sn.P[k] == p0 && sn.T[k] == t0
+               && sn.Rho[k] == r0 && sn.F[0][k] == f00 && sn.Particles.Length == np;
+        Check("T15 снимок изолирован от рабочих полей",
+            "после публикации снимок неизменяем: порча CU/CV/P/T/Rho/F и рост Particles его не касаются",
+            ok, $"CU {N(cu0)}->{N(sn.CU[k])}, P {N(p0)}->{N(sn.P[k])}, T {N(t0)}->{N(sn.T[k])}, F0 {N(f00)}->{N(sn.F[0][k])}, частиц {np}->{sn.Particles.Length}");
+    }
+
+    // T16 — атомарная запись: файл цел, прошлая версия в .bak, .tmp не остаётся
+    static void T16()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "sfdb_audit_" + Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(dir, "sketch.sfdb.json");
+        bool ok; string rep;
+        try
+        {
+            SFDB_1.SketchStore.SaveAtomic(path, "v1");
+            bool first = File.Exists(path) && File.ReadAllText(path) == "v1"
+                      && !File.Exists(path + ".bak") && !File.Exists(path + ".tmp");
+            SFDB_1.SketchStore.SaveAtomic(path, "v2");
+            bool second = File.ReadAllText(path) == "v2" && File.Exists(path + ".bak")
+                       && File.ReadAllText(path + ".bak") == "v1" && !File.Exists(path + ".tmp");
+            ok = first && second;
+            rep = $"первая запись (файл=v1, .bak нет, .tmp нет): {first}; вторая (файл=v2, .bak=v1, .tmp нет): {second}";
+        }
+        catch (Exception ex) { ok = false; rep = "исключение: " + ex.Message; }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+        Check("T16 атомарная запись эскиза",
+            "сбой посреди записи не уничтожает файл; предыдущая версия сохраняется в .bak; .tmp не остаётся",
+            ok, rep);
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 11 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 15 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16) };
         foreach (var t in tests)
         {
             try { t.Run(); }

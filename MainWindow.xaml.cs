@@ -40,11 +40,33 @@ public partial class MainWindow : Window
     volatile bool stepping;           // расчёт идёт в фоновом потоке, UI не блокируется
     int solverGen;                    // защита от устаревшего фонового шага при смене решателя
     readonly object stepGate = new(); // расчёт и смена границ — под одним замком (B3)
+    string lastSavedJson = "";        // снимок последнего сохранённого/открытого эскиза
+    string lastAutosavedJson = "";    // что уже ушло в автосохранение
+    System.Windows.Threading.DispatcherTimer? autosaveTimer;
+    bool closeConfirmed;
+    string SketchJson() => JsonSerializer.Serialize(sketch, JsonOpt);
 
     // Режимы интерфейса (круг 14). Владелец режима — только UI-поток; фоновый расчёт его не меняет.
     public enum UiMode { Constructor, Calculation }
     UiMode uiMode = UiMode.Constructor;
     bool GeometryEditable => uiMode == UiMode.Constructor && !running;
+    System.Windows.Threading.DispatcherTimer? cellRestartTimer;   // задержка: слайдер шлёт событие на каждое деление
+
+    /// <summary>Смена размера ячейки — это ДРУГАЯ сетка. Расчёт начинается заново, время обнуляется.</summary>
+    void RestartWithNewCell()
+    {
+        if (solver is null || !running) return;
+        int newCell = (int)CellSize.Value;
+        if (newCell == solver.Cell) return;
+        running = false;
+        uiMode = UiMode.Constructor;
+        StartStop_Click(StartBtn, new RoutedEventArgs());   // полный СТОП → ПУСК: новый решатель, SimTime = 0
+        if (running && solver is not null)
+        {
+            Status.Foreground = Brushes.Orange;
+            Status.Text = $"Расчёт НАЧАТ ЗАНОВО: сетка {solver.W}×{solver.H}, ячейка {newCell} px · время обнулено, прежние результаты сброшены";
+        }
+    }
     bool EnterConstructorIfAllowed()
     {
         if (GeometryEditable) return true;
@@ -82,15 +104,24 @@ public partial class MainWindow : Window
         CellSize.ValueChanged += (_, _) =>
         {
             CellSizeLab.Text = $"Ячейка сетки: {(int)CellSize.Value} px";
-            if (running)
+            if (!running || solver is null) return;
+            if ((int)CellSize.Value == solver.Cell) return;
+            Status.Foreground = Brushes.Orange;
+            Status.Text = "Размер ячейки изменён — расчёт будет начат заново…";
+            if (cellRestartTimer is null)
             {
-                Status.Foreground = Brushes.Orange;
-                Status.Text = "Новый размер ячейки применится при перезапуске расчёта (СТОП → ПУСК)";
+                cellRestartTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+                cellRestartTimer.Tick += (_, _) => { cellRestartTimer!.Stop(); RestartWithNewCell(); };
             }
+            cellRestartTimer.Stop();
+            cellRestartTimer.Start();
         };
         foreach (var r in RoughItems) RoughBox.Items.Add($"{r.name} — ε = {r.mm.ToString("0.####", CultureInfo.InvariantCulture)} мм");
         RoughBox.SelectedIndex = 2;                       // сталь новая, 0,045 мм
         UpdateContourChip();
+        lastSavedJson = SketchJson();
+        StartAutosave();
+        Loaded += MainWindow_Loaded;
     }
 
     void ApplyTransform()
@@ -937,14 +968,113 @@ public partial class MainWindow : Window
         try
         {
             // B5: атомная запись — сбой посреди записи не уничтожает существующий файл; .bak хранит прошлую версию
-            string tmp = dlg.FileName + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(sketch, JsonOpt));
-            if (File.Exists(dlg.FileName)) File.Replace(tmp, dlg.FileName, dlg.FileName + ".bak");
-            else File.Move(tmp, dlg.FileName);
+            string json = SketchJson();
+            SketchStore.SaveAtomic(dlg.FileName, json);
+            lastSavedJson = json;
+            SketchStore.ClearAutosave();   // работа сохранена — автосохранение больше не нужно
             Status.Text = ""; Status.Foreground = Brushes.LightGreen;
             Status.Text = $"Сохранено: {System.IO.Path.GetFileName(dlg.FileName)}";
         }
         catch (Exception ex) { Status.Text = "Ошибка сохранения: " + ex.Message; }
+    }
+
+    void StartAutosave()
+    {
+        autosaveTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMinutes(2) };
+        autosaveTimer.Tick += (_, _) =>
+        {
+            try
+            {
+                string json = SketchJson();
+                if (json == lastAutosavedJson) return;          // ничего не менялось — не пишем
+                if (SketchStore.TryWriteAutosave(json, out _)) lastAutosavedJson = json;
+            }
+            catch { }   // автосохранение не имеет права ронять расчёт
+        };
+        autosaveTimer.Start();
+    }
+
+    void MainWindow_Loaded(object? sender, RoutedEventArgs e)
+    {
+        string? auto = SketchStore.ReadAutosave();
+        if (auto is null) return;
+        var t = SketchStore.AutosaveTime();
+        var res = MessageBox.Show(
+            $"Найдено автосохранение от {t:dd.MM.yyyy HH:mm}.\nВосстановить эскиз?",
+            "SFDB_1 — восстановление", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        if (res == MessageBoxResult.Yes)
+        {
+            if (LoadSketchJson(auto, out _))
+            {
+                lastSavedJson = "";      // восстановленное ещё не сохранено в файл — спросим при выходе
+                Status.Foreground = Brushes.LightGreen;
+                Status.Text = "Восстановлено автосохранение — не забудьте сохранить эскиз";
+            }
+            else MessageBox.Show("Автосохранение повреждено — не загружено.", "SFDB_1",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        else SketchStore.ClearAutosave();
+    }
+
+    protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (closeConfirmed) return;
+        string json;
+        try { json = SketchJson(); } catch { json = lastSavedJson; }
+        if (json != lastSavedJson)
+        {
+            var res = MessageBox.Show("Эскиз изменён. Сохранить перед выходом?",
+                "SFDB_1 — выход", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+            if (res == MessageBoxResult.Cancel) { e.Cancel = true; return; }
+            if (res == MessageBoxResult.Yes)
+            {
+                var dlg = new SaveFileDialog { Filter = "Эскиз SFDB (*.sfdb.json)|*.sfdb.json", FileName = "течение.sfdb.json" };
+                if (dlg.ShowDialog(this) != true) { e.Cancel = true; return; }
+                try { SketchStore.SaveAtomic(dlg.FileName, json); lastSavedJson = json; }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Не удалось сохранить: " + ex.Message + "\nВыход отменён.",
+                        "SFDB_1", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    e.Cancel = true; return;
+                }
+            }
+        }
+        closeConfirmed = true;
+        running = false;
+        autosaveTimer?.Stop();
+        cellRestartTimer?.Stop();
+        SketchStore.ClearAutosave();
+    }
+
+    bool LoadSketchJson(string json, out int pruned)
+    {
+        pruned = 0;
+        try
+        {
+            var loaded = JsonSerializer.Deserialize<Sketch>(json, JsonOpt);
+            if (loaded is null) throw new Exception("файл пуст");
+            running = false; StartBtn.Content = "▶ ПУСК";
+            uiMode = UiMode.Constructor;
+            foreach (var v in lineViews.Values) Scene.Children.Remove(v);
+            foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
+            lineViews.Clear(); zoneViews.Clear();
+            if (fieldImage is not null) { Scene.Children.Remove(fieldImage); fieldImage = null; }
+            solverGen++; stepping = false; solver = null; fieldBmp = null; pending = null;
+            if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
+            foreach (var v in gateViews.Values) Scene.Children.Remove(v);
+            gateViews.Clear();
+            // B7: эскиз ЗАМЕНЯЕТСЯ, а не дополняется — иначе открытие дописывает линии к текущим
+            sketch.Lines.Clear(); sketch.Zones.Clear(); sketch.Gates.Clear();
+            foreach (var l in loaded.Lines) { lineViews[l] = MakeLineView(l); sketch.Lines.Add(l); }
+            foreach (var z in loaded.Zones) { zoneViews[z] = MakeZoneView(z); sketch.Zones.Add(z); }
+            foreach (var gt in loaded.Gates) { gateViews[gt] = MakeGateView(gt); sketch.Gates.Add(gt); }
+            pruned = PruneAndRefresh();
+            SetModeBadge(false, "ГОТОВО К РАСЧЁТУ");
+            UpdateContourChip();
+            return true;
+        }
+        catch (Exception ex) { Status.Text = "Ошибка открытия: " + ex.Message; return false; }
     }
 
     void Open_Click(object s, RoutedEventArgs e)
@@ -953,27 +1083,13 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog(this) != true) return;
         try
         {
-            var loaded = JsonSerializer.Deserialize<Sketch>(File.ReadAllText(dlg.FileName), JsonOpt);
-            if (loaded is null) throw new Exception("файл пуст");
-            running = false; StartBtn.Content = "▶ ПУСК";
-            foreach (var v in lineViews.Values) Scene.Children.Remove(v);
-            foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
-            lineViews.Clear(); zoneViews.Clear();
-            if (fieldImage is not null) { Scene.Children.Remove(fieldImage); fieldImage = null; }
-            solverGen++; stepping = false; solver = null; fieldBmp = null; pending = null;
-            if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
-
-            foreach (var v in gateViews.Values) Scene.Children.Remove(v);
-            gateViews.Clear(); sketch.Gates.Clear();
-            foreach (var l in loaded.Lines) { lineViews[l] = MakeLineView(l); sketch.Lines.Add(l); }
-            foreach (var z in loaded.Zones) { zoneViews[z] = MakeZoneView(z); sketch.Zones.Add(z); }
-            foreach (var gt in loaded.Gates) { gateViews[gt] = MakeGateView(gt); sketch.Gates.Add(gt); }
-            int pruned = PruneAndRefresh();
+            string json = File.ReadAllText(dlg.FileName);
+            if (!LoadSketchJson(json, out int pruned)) return;
+            lastSavedJson = SketchJson();
+            SketchStore.ClearAutosave();
             Status.Text = ""; Status.Foreground = Brushes.LightGreen;
             Status.Text = $"Открыто: {System.IO.Path.GetFileName(dlg.FileName)}" +
                 (pruned > 0 ? $" · удалено висячих линий: {pruned}" : "");
-            SetModeBadge(false, "ГОТОВО К РАСЧЁТУ");
-            UpdateContourChip();
         }
         catch (Exception ex) { Status.Text = "Ошибка открытия: " + ex.Message; }
     }
@@ -1429,6 +1545,8 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog(this) != true) return;
         try
         {
+            lock (stepGate)   // B6: отчёт собирается между шагами, а не из полей во время записи
+            {
             // JPEG из текущего поля
             var enc = new JpegBitmapEncoder { QualityLevel = 85 };
             enc.Frames.Add(BitmapFrame.Create(fieldBmp));
@@ -1466,7 +1584,7 @@ public partial class MainWindow : Window
                 $"Плотность смеси (по компонентам, EOS): от {rmin:F3} до {rmax:F3} кг/м³; глубина канала H = 0,1 м",
                 $"Скорость звука ≥ {sol.MinSoundSpeed:F0} м/с; число Маха ≤ {sol.MaxMach:F3}" + (sol.MaxMach > 0.3 ? " — сжимаемость существенна, модель низкого Маха приближённа" : " — низкий Мах"),
                 $"Температура: от {tmin:F1} до {tmax:F1} °C; теплообмен через стенки: {sol.WallHeatWatts:F1} Вт (глубина H = 0,1 м); стенки по умолчанию h = 0,1 Вт/(м²·К), T = 20 °C; внутренние стенки — 4 мм стали по балансу",
-                $"Баланс массы: невязка {sol.MassImbalance:E2} кг/с; макс. дивергенция {sol.MaxDivergence:E2}",
+                $"Баланс массы: относительная невязка {sol.MassImbalance:E2} · макс. дивергенция {sol.MaxDivergence:E2} кг/(с·м) · итераций давления {sol.PressureIterations} (предел {sol.MaxPressureIter}) · дефицит времени {sol.TimeDeficit:E3} с",
                 $"Средний состав смеси: " + string.Join(", ",
                     Enumerable.Range(0, Components.Count)
                         .Select(c => c == Components.MechIndex
@@ -1494,6 +1612,7 @@ public partial class MainWindow : Window
             PdfReport.Write(dlg.FileName, "SFDB_1 — отчёт о расчёте течения", lines, jpeg, sol.W, sol.H);
             Status.Text = ""; Status.Foreground = Brushes.LightGreen;
             Status.Text = $"Отчёт: {System.IO.Path.GetFileName(dlg.FileName)}";
+            }
         }
         catch (Exception ex) { Status.Text = "Ошибка отчёта: " + ex.Message; }
     }

@@ -57,59 +57,78 @@
             <Setter Property="Margin" Value="2,14,0,6"/>
         </Style>
         <!-- тёмный комбобокс: белый попап дефолтного шаблона делал шрифт нечитаемым -->
-    <Style TargetType="ComboBox">
-        <Setter Property="Foreground" Value="#E8EAF2"/>
-        <Setter Property="Background" Value="#262B38"/>
-        <Setter Property="BorderBrush" Value="#3A4152"/>
-        <Setter Property="Padding" Value="8,4"/>
+    <Style TargetType="{x:Type ComboBox}">
+        <Setter Property="Foreground" Value="#FF111111" />
+        <Setter Property="Background" Value="#FFFFFFFF" />
+        <Setter Property="BorderBrush" Value="#FF808080" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Padding" Value="6,2" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
         <Setter Property="Template">
             <Setter.Value>
-                <ControlTemplate TargetType="ComboBox">
+                <ControlTemplate TargetType="{x:Type ComboBox}">
                     <Grid>
-                        <ToggleButton Focusable="False" ClickMode="Press"
+                        <ToggleButton x:Name="ToggleButton" Focusable="False" ClickMode="Press"
                                       IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
                             <ToggleButton.Template>
-                                <ControlTemplate TargetType="ToggleButton">
-                                    <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                                            BorderThickness="1" CornerRadius="4">
-                                        <Path Data="M0,0 L4,4 8,0" Stroke="#8A93A6" StrokeThickness="1.5"
-                                              HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                <ControlTemplate TargetType="{x:Type ToggleButton}">
+                                    <Border x:Name="Bd" SnapsToDevicePixels="True" CornerRadius="2" BorderThickness="1"
+                                            Background="{Binding Background, RelativeSource={RelativeSource AncestorType={x:Type ComboBox}}}"
+                                            BorderBrush="{Binding BorderBrush, RelativeSource={RelativeSource AncestorType={x:Type ComboBox}}}">
+                                        <Path HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,6,0"
+                                              Data="M 0 0 L 4 4 L 8 0 Z" Fill="#FF111111" />
                                     </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Bd" Property="BorderBrush" Value="#FF2D6CDF" />
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
                                 </ControlTemplate>
                             </ToggleButton.Template>
                         </ToggleButton>
-                        <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"
+                        <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False"
                                           Content="{TemplateBinding SelectionBoxItem}"
-                                          ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
-                        <Popup IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True"
-                               Focusable="False" PopupAnimation="Fade">
-                            <Border Background="#1B202B" BorderBrush="#3A4152" BorderThickness="1" CornerRadius="4"
-                                    MinWidth="{TemplateBinding ActualWidth}" Margin="0,2,0,0">
-                                <ScrollViewer MaxHeight="230" VerticalScrollBarVisibility="Auto">
-                                    <ItemsPresenter/>
+                                          ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                          ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                          Margin="8,2,24,2" VerticalAlignment="Center" HorizontalAlignment="Left"
+                                          TextElement.Foreground="#FF111111" />
+                        <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False"
+                               IsOpen="{TemplateBinding IsDropDownOpen}" PopupAnimation="Slide">
+                            <Border MinWidth="{TemplateBinding ActualWidth}" MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                    Background="#FFFFFFFF" BorderBrush="#FF808080" BorderThickness="1" CornerRadius="2">
+                                <ScrollViewer SnapsToDevicePixels="True">
+                                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained" />
                                 </ScrollViewer>
                             </Border>
                         </Popup>
                     </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="ContentSite" Property="TextElement.Foreground" Value="#FF707070" />
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
     </Style>
-    <Style TargetType="ComboBoxItem">
-        <Setter Property="Foreground" Value="#E8EAF2"/>
-        <Setter Property="Padding" Value="8,4"/>
+    <Style TargetType="{x:Type ComboBoxItem}">
+        <Setter Property="Foreground" Value="#FF111111" />
+        <Setter Property="Background" Value="#FFFFFFFF" />
+        <Setter Property="Padding" Value="8,4" />
         <Setter Property="Template">
             <Setter.Value>
-                <ControlTemplate TargetType="ComboBoxItem">
-                    <Border x:Name="Bd" Background="Transparent" Padding="{TemplateBinding Padding}">
-                        <ContentPresenter/>
+                <ControlTemplate TargetType="{x:Type ComboBoxItem}">
+                    <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                            Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
+                        <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}" />
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsHighlighted" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#2A3348"/>
+                            <Setter TargetName="Bd" Property="Background" Value="#FF2D6CDF" />
+                            <Setter Property="Foreground" Value="#FFFFFFFF" />
                         </Trigger>
-                        <Trigger Property="IsSelected" Value="True">
-                            <Setter TargetName="Bd" Property="Background" Value="#26314A"/>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="#FF707070" />
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -254,8 +273,7 @@
                     <ToggleButton x:Name="ModePressure" Content="⊞ Давление" Style="{StaticResource Chip}" Click="Mode_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
                     <ToggleButton x:Name="ModeComp" Content="⚗ Компонент" Style="{StaticResource Chip}" Click="Mode_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
                     <ToggleButton x:Name="ModeTemp" Content="🌡 Температура" Style="{StaticResource Chip}" Click="Mode_Click" HorizontalAlignment="Stretch" Margin="0,6,0,0"/>
-                    <ComboBox x:Name="CompSelBox" Margin="2,6,0,0" FontSize="12" SelectionChanged="CompSel_Changed"
-                              Background="#262B38" BorderBrush="#3A4152" Foreground="#E8EAF2">
+                    <ComboBox x:Name="CompSelBox" Margin="2,6,0,0" FontSize="12" SelectionChanged="CompSel_Changed">
                         <ComboBoxItem Content="Воздух" IsSelected="True"/>
                         <ComboBoxItem Content="Вода"/>
                         <ComboBoxItem Content="Метан"/>
@@ -279,8 +297,7 @@
                                Foreground="#8A93A6" FontSize="11" TextWrapping="Wrap" Margin="2,8,0,0"/>
 
                     <TextBlock Text="ШЕРОХОВАТОСТЬ СТЕНОК" Style="{StaticResource PanelLab}"/>
-                    <ComboBox x:Name="RoughBox" Margin="2,4,0,0" FontSize="12" SelectionChanged="Rough_Changed"
-                              Background="#10131A" Foreground="#E8EAF2" BorderBrush="#3A4152"/>
+                    <ComboBox x:Name="RoughBox" Margin="2,4,0,0" FontSize="12" SelectionChanged="Rough_Changed"/>
                     <TextBlock x:Name="RoughLab" Text="ε = 0,045 мм (сталь новая)" Foreground="#8A93A6" FontSize="11" Margin="2,4,0,0"/>
 
                     <TextBlock Text="ПОРТЫ (краевые условия)" Style="{StaticResource PanelLab}"/>
