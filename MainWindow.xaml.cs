@@ -51,6 +51,7 @@ public partial class MainWindow : Window
     UiMode uiMode = UiMode.Constructor;
     bool GeometryEditable => uiMode == UiMode.Constructor && !running;
     System.Windows.Threading.DispatcherTimer? cellRestartTimer;   // задержка: слайдер шлёт событие на каждое деление
+    string restartNote = "";   // B8: постоянный маркер перезапуска, живёт до СТОП/открытия эскиза
 
     /// <summary>Смена размера ячейки — это ДРУГАЯ сетка. Расчёт начинается заново, время обнуляется.</summary>
     void RestartWithNewCell()
@@ -63,6 +64,7 @@ public partial class MainWindow : Window
         StartStop_Click(StartBtn, new RoutedEventArgs());   // полный СТОП → ПУСК: новый решатель, SimTime = 0
         if (running && solver is not null)
         {
+            restartNote = $"ЗАНОВО с t=0 · ячейка {newCell} px";
             Status.Foreground = Brushes.Orange;
             Status.Text = $"Расчёт НАЧАТ ЗАНОВО: сетка {solver.W}×{solver.H}, ячейка {newCell} px · время обнулено, прежние результаты сброшены";
         }
@@ -986,7 +988,7 @@ public partial class MainWindow : Window
             try
             {
                 string json = SketchJson();
-                if (json == lastAutosavedJson) return;          // ничего не менялось — не пишем
+                if (json == lastAutosavedJson || json == lastSavedJson) return;   // не пишем, если не менялось или уже сохранено в файл
                 if (SketchStore.TryWriteAutosave(json, out _)) lastAutosavedJson = json;
             }
             catch { }   // автосохранение не имеет права ронять расчёт
@@ -1056,6 +1058,7 @@ public partial class MainWindow : Window
             if (loaded is null) throw new Exception("файл пуст");
             running = false; StartBtn.Content = "▶ ПУСК";
             uiMode = UiMode.Constructor;
+            restartNote = "";
             foreach (var v in lineViews.Values) Scene.Children.Remove(v);
             foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
             lineViews.Clear(); zoneViews.Clear();
@@ -1102,6 +1105,7 @@ public partial class MainWindow : Window
         {
             running = false; StartBtn.Content = "▶ ПУСК";
             uiMode = UiMode.Constructor;
+            restartNote = "";
             SetModeBadge(false, "КОНСТРУКТОР · расчёт остановлен");
             return;
         }
@@ -1216,6 +1220,8 @@ public partial class MainWindow : Window
     /// <summary>Векторный оверлей: стрелки строго внутри канала, не заходят за стенки.</summary>
     void UpdateVectors()
     {
+        var snapV = solver is null ? null : System.Threading.Volatile.Read(ref solver.Snap);
+        if (snapV is null) return;
         vecDraw.Children.Clear();
         if (solver is null) return;
         var s = solver;
@@ -1229,7 +1235,7 @@ public partial class MainWindow : Window
             {
                 int k = j * s.W + i;
                 if (s.Solid[k] != 0) continue;
-                double u = s.CU[k], v = s.CV[k];
+                double u = snapV.CU[k], v = snapV.CV[k];
                 double m = Math.Sqrt(u * u + v * v);
                 if (m < 0.02) continue;
                 double x0 = (i + 0.5) * s.Cell, y0 = (j + 0.5) * s.Cell;
@@ -1494,9 +1500,11 @@ public partial class MainWindow : Window
             LegendP.Text = $"— p среднее: {Components.KPaToAti(histP[^1] / 1000):F4} ати";
             RhoLab.Text = $"ρ: {rmin:F3}…{rmax:F3} кг/м³ · c ≥ {snap.MinSoundSpeed:F0} м/с · Ma ≤ {snap.MaxMach:F3}";
             double advRate = snap.RequestedTime > 1e-12 ? snap.AdvancedTime / snap.RequestedTime : 1.0;
-            TimeBar.Text = advRate > 0.999
+            string tb = advRate > 0.999
                 ? $" t = {snap.SimTime:F2} с · ×{timeScale:F2}"
                 : $" t = {snap.SimTime:F2} с · ×{(timeScale * advRate):F2} (запрошено ×{timeScale:F2}, пройдено {100 * advRate:F1}%)";
+            // B8: маркер перезапуска живёт в TimeBar — Status перезаписывается сообщением о стационаре
+            TimeBar.Text = restartNote.Length > 0 ? tb + " · " + restartNote : tb;
         }
     }
 

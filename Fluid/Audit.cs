@@ -517,7 +517,7 @@ public static class Audit
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 15 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 16 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
