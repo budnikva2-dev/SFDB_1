@@ -40,6 +40,18 @@ public partial class MainWindow : Window
     volatile bool stepping;           // расчёт идёт в фоновом потоке, UI не блокируется
     int solverGen;                    // защита от устаревшего фонового шага при смене решателя
     readonly object stepGate = new(); // расчёт и смена границ — под одним замком (B3)
+
+    // Режимы интерфейса (круг 14). Владелец режима — только UI-поток; фоновый расчёт его не меняет.
+    public enum UiMode { Constructor, Calculation }
+    UiMode uiMode = UiMode.Constructor;
+    bool GeometryEditable => uiMode == UiMode.Constructor && !running;
+    bool EnterConstructorIfAllowed()
+    {
+        if (GeometryEditable) return true;
+        Status.Foreground = Brushes.Orange;
+        Status.Text = "Режим расчёта: нажмите ■ СТОП, чтобы править геометрию";
+        return false;
+    }
     const double DT = 0.004;   // модельных секунд на кадр (внутри — устойчивые подшаги по CFL)
     double timeScale = 1.0;    // замедление/ускорение времени: модельных секунд на кадр = DT * timeScale
     int SS = 3;                             // суперсэмплинг: пикселей битмапа на ячейку (адаптивный)
@@ -67,7 +79,15 @@ public partial class MainWindow : Window
         View.Focus();
         ApplyTransform();
         CompositionTarget.Rendering += OnFrame;
-        CellSize.ValueChanged += (_, _) => CellSizeLab.Text = $"Ячейка сетки: {(int)CellSize.Value} px";
+        CellSize.ValueChanged += (_, _) =>
+        {
+            CellSizeLab.Text = $"Ячейка сетки: {(int)CellSize.Value} px";
+            if (running)
+            {
+                Status.Foreground = Brushes.Orange;
+                Status.Text = "Новый размер ячейки применится при перезапуске расчёта (СТОП → ПУСК)";
+            }
+        };
         foreach (var r in RoughItems) RoughBox.Items.Add($"{r.name} — ε = {r.mm.ToString("0.####", CultureInfo.InvariantCulture)} мм");
         RoughBox.SelectedIndex = 2;                       // сталь новая, 0,045 мм
         UpdateContourChip();
@@ -300,6 +320,7 @@ public partial class MainWindow : Window
     /// <summary>Редактирование точки ввода/вывода: ПКМ по её прямоугольнику.</summary>
     void EditZone(FlowZone z)
     {
+        if (!EnterConstructorIfAllowed()) return;
         var dlg = new ZoneEditor(z, sketch) { Owner = this };
         if (dlg.ShowDialog() == true)
         {
@@ -877,6 +898,7 @@ public partial class MainWindow : Window
     void SetPortOpen(FlowZone z, bool open, CheckBox cb)
     {
         if (z.IsOpen == open) return;
+        if (!EnterConstructorIfAllowed()) { cb.IsChecked = z.IsOpen; return; }
         z.IsOpen = open;
         string note = "";
         if (solver is not null)
@@ -963,7 +985,8 @@ public partial class MainWindow : Window
         if (running)
         {
             running = false; StartBtn.Content = "▶ ПУСК";
-            SetModeBadge(false, "РАСЧЁТ ОСТАНОВЛЕН");
+            uiMode = UiMode.Constructor;
+            SetModeBadge(false, "КОНСТРУКТОР · расчёт остановлен");
             return;
         }
         SetModeBadge(false, "ДИНАМИКА · расчёт…");
@@ -1020,10 +1043,11 @@ public partial class MainWindow : Window
         vecDraw.Children.Clear();
 
         running = true;
+        uiMode = UiMode.Calculation;
         StartBtn.Content = "■ СТОП";
         Status.Text = "";
         Status.Foreground = Brushes.LightGreen;
-        Status.Text = $"Среда: газ · сетка {w}×{h} · ячейка {cell}px";
+        Status.Text = $"РЕЖИМ РАСЧЁТА · сетка {w}×{h} · ячейка {cell}px · правка геометрии запрещена";
     }
 
     // ---------- Отрисовка ----------
