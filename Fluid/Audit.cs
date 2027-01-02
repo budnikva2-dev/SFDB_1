@@ -1017,14 +1017,294 @@ public static class Audit
             $"метод {(method is not null ? "найден" : "НЕ НАЙДЕН")}");
     }
 
+    // T36 — дуга в замкнутом контуре: растеризация даёт стенки и внутреннюю область
+    static void T36()
+    {
+        var sk = new Sketch();
+        // Замкнутый контур: горизонтальная прямая снизу, дуга справа-сверху, вертикальная прямая слева
+        sk.Lines.Add(new LineSeg(0, 0, 80, 0));                          // низ
+        sk.Segments.Add(new ArcSegment                                   // дуга от (80,0) до (0,80)
+            { CX = 0, CY = 0, Radius = 80, StartAngle = 0, EndAngle = Math.PI / 2, Clockwise = false });
+        sk.Lines.Add(new LineSeg(0, 80, 0, 0));                          // левая стенка (замыкает)
+        // Порт, чтобы Rasterize не отказал «нет портов»
+        sk.Zones.Add(new FlowZone { X1 = -4, Y1 = 30, X2 = 4, Y2 = 50, Pressure = 5, Temperature = 20 });
+        string? err = sk.Rasterize(-20, -20, 60, 60, 4, out var solid, out _, out _);
+        int wallCells = 0, interiorCells = 0;
+        if (err is null)
+            for (int k = 0; k < solid.Length; k++)
+            {
+                if (solid[k] == 1) wallCells++;
+                if (solid[k] == 0) interiorCells++;
+            }
+        var arc = (ArcSegment)sk.Segments[0];
+        var chain = arc.Chain();
+        bool chainOk = chain.Length >= 8
+            && Math.Abs(chain[0].X - 80) < 1 && Math.Abs(chain[0].Y) < 1
+            && Math.Abs(chain[^1].X) < 1 && Math.Abs(chain[^1].Y - 80) < 1;
+        Check("T36 дуга в замкнутом контуре",
+            "дуга + прямые дают замкнутый контур: стенки > 0, внутренняя область > 0, Chain корректна",
+            err is null && wallCells > 0 && interiorCells > 0 && chainOk,
+            $"ошибка: {err ?? "нет"}, стенок: {wallCells}, внутри: {interiorCells}, точек цепи: {chain.Length}, " +
+            $"начало ({N(chain[0].X)};{N(chain[0].Y)}), конец ({N(chain[^1].X)};{N(chain[^1].Y)})");
+    }
+
+    static void T37()
+    {
+        var sk = new Sketch();
+        var ell = new EllipseSegment { CX = 50, CY = 50, A = 30, B = 15, Rotation = 0 };
+        sk.Segments.Add(ell);
+        string? err = sk.Rasterize(-20, -20, 60, 60, 4, out var solid, out _, out _);
+        int wallCells = 0;
+        if (err is null) for (int k = 0; k < solid.Length; k++) if (solid[k] == 1) wallCells++;
+        var b = ell.Bounds();
+        bool boundsOk = Math.Abs(b.MinX - 20) < 1 && Math.Abs(b.MaxX - 80) < 1
+                     && Math.Abs(b.MinY - 35) < 1 && Math.Abs(b.MaxY - 65) < 1;
+        Check("T37 эллипс: растеризация и габарит",
+            "EllipseSegment даёт ненулевые стенки; Bounds совпадают с ожидаемыми",
+            err is null && wallCells > 0 && boundsOk,
+            $"ошибка: {err ?? "нет"}, стенок: {wallCells}, Bounds ({N(b.MinX)};{N(b.MinY)})..({N(b.MaxX)};{N(b.MaxY)})");
+    }
+
+    static void T38()
+    {
+        var c = new CircleSegment { CX = 50, CY = 50, Radius = 25 };
+        var chain = c.Chain();
+        bool closed = Math.Abs(chain[0].X - chain[^1].X) < 0.01 && Math.Abs(chain[0].Y - chain[^1].Y) < 0.01;
+        var b = c.Bounds();
+        bool size = Math.Abs(b.MaxX - b.MinX - 50) < 0.5 && Math.Abs(b.MaxY - b.MinY - 50) < 0.5;
+        Check("T38 окружность: диаметр и замкнутость цепи",
+            "CircleSegment с Radius=25 даёт диаметр 50; Chain замкнута",
+            closed && size,
+            $"замкнута {closed}, диаметр {N(b.MaxX - b.MinX)} (ожидается 50), точек {chain.Length}");
+    }
+
+    static void T39()
+    {
+        var sk = new Sketch();
+        sk.Lines.Add(new LineSeg(0, 0, 100, 0));
+        sk.Lines.Add(new LineSeg(100, 0, 100, 100));
+        sk.Segments.Add(new CircleSegment { CX = 50, CY = 50, Radius = 20 });
+        var sEnd = sk.SnapTo(101, 1, 1.0, SnapMask.End);
+        var sMid = sk.SnapTo(51, 1, 1.0, SnapMask.Mid);
+        var sCtr = sk.SnapTo(49, 51, 1.0, SnapMask.Center);
+        var sInt = sk.SnapTo(101, 1, 1.0, SnapMask.Intersection);
+        var sGrid = sk.SnapTo(53, 47, 1.0, SnapMask.Grid, 8, 10);
+        Check("T39 привязки End/Mid/Center/Intersection/Grid",
+            "каждая привязка находит правильную точку в радиусе 8 px",
+            sEnd.Found && Math.Abs(sEnd.X - 100) < 0.1 && Math.Abs(sEnd.Y) < 0.1
+            && sMid.Found && Math.Abs(sMid.X - 50) < 0.1 && Math.Abs(sMid.Y) < 0.1
+            && sCtr.Found && Math.Abs(sCtr.X - 50) < 0.1 && Math.Abs(sCtr.Y - 50) < 0.1
+            && sInt.Found && Math.Abs(sInt.X - 100) < 0.1 && Math.Abs(sInt.Y) < 0.1
+            && sGrid.Found && Math.Abs(sGrid.X - 50) < 0.1 && Math.Abs(sGrid.Y - 50) < 0.1,
+            $"End ({N(sEnd.X)};{N(sEnd.Y)}) f={sEnd.Found}; Mid ({N(sMid.X)};{N(sMid.Y)}) f={sMid.Found}; " +
+            $"Center ({N(sCtr.X)};{N(sCtr.Y)}) f={sCtr.Found}; Int ({N(sInt.X)};{N(sInt.Y)}) f={sInt.Found}; " +
+            $"Grid ({N(sGrid.X)};{N(sGrid.Y)}) f={sGrid.Found}");
+    }
+
+    // T40 — сплайн по точкам: Chain проходит через все точки, растеризация даёт стенки,
+    // порт примыкает к стенке (порт НА стенке, не внутри области)
+    static void T40()
+    {
+        // Часть A: изолированная растеризация сплайна (без портов) — правило растеризации
+        var skWall = new Sketch();
+        var spWall = new SplineSegment();
+        spWall.Points.Add((0, 0)); spWall.Points.Add((40, -20)); spWall.Points.Add((80, 0));
+        spWall.Points.Add((80, 80)); spWall.Points.Add((40, 100)); spWall.Points.Add((0, 80));
+        spWall.Points.Add((0, 0));
+        skWall.Segments.Add(spWall);
+        string? errWall = skWall.Rasterize(-20, -40, 60, 80, 4, out var solidWall, out _, out _);
+        int wallOnly = 0;
+        if (errWall is null) for (int k = 0; k < solidWall.Length; k++) if (solidWall[k] == 1) wallOnly++;
+
+        // Часть B: полный контур с портом НА стенке (порт пересекает левую сторону сплайна)
+        var sk = new Sketch();
+        var sp = new SplineSegment();
+        sp.Points.Add((0, 0)); sp.Points.Add((40, -20)); sp.Points.Add((80, 0));
+        sp.Points.Add((80, 80)); sp.Points.Add((40, 100)); sp.Points.Add((0, 80));
+        sp.Points.Add((0, 0));
+        sk.Segments.Add(sp);
+        // Порт на левой стенке: X=-4..4 пересекает x=0, Y=30..50 внутри диапазона сплайна
+        sk.Zones.Add(new FlowZone { X1 = -4, Y1 = 30, X2 = 4, Y2 = 50, Pressure = 5, Temperature = 20 });
+        string? err = sk.Rasterize(-20, -40, 60, 80, 4, out var solid, out _, out _);
+        int wallCells = 0, interiorCells = 0;
+        if (err is null)
+            for (int k = 0; k < solid.Length; k++)
+            {
+                if (solid[k] == 1) wallCells++;
+                if (solid[k] == 0) interiorCells++;
+            }
+        var chain = sp.Chain();
+        bool throughAll = true;
+        foreach (var pt in sp.Points)
+        {
+            bool found = false;
+            foreach (var cp in chain)
+                if (Math.Abs(cp.X - pt.X) < 0.5 && Math.Abs(cp.Y - pt.Y) < 0.5) { found = true; break; }
+            if (!found) { throughAll = false; break; }
+        }
+        var b = sp.Bounds();
+        bool boundsOk = b.MinX <= 0.5 && b.MaxX >= 79.5 && b.MinY <= -19.5 && b.MaxY >= 99.5;
+        Check("T40 сплайн по точкам",
+            "Chain проходит через все контрольные точки; изолированная растеризация даёт стенки; порт на стенке даёт внутреннюю область; Bounds охватывают все точки",
+            errWall is null && wallOnly > 0 && err is null && wallCells > 0 && interiorCells > 0
+            && throughAll && boundsOk,
+            $"изолированно стенок: {wallOnly}; с портом: стенок {wallCells}, внутри {interiorCells}, ошибка {err ?? "нет"}; " +
+            $"точек цепи: {chain.Length}, все покрыты: {throughAll}; Bounds ({N(b.MinX)};{N(b.MinY)})..({N(b.MaxX)};{N(b.MaxY)})");
+    }
+
+    // T41 — кривая Безье в замкнутом контуре: Chain начинается в P0 и заканчивается в P3,
+    // растеризация даёт стенки и внутреннюю область, Bounds охватывают экстремум
+    static void T41()
+    {
+        var sk = new Sketch();
+        // Замкнутый контур: Безье снизу + прямая сверху (как T36: дуга + прямые)
+        sk.Segments.Add(new BezierSegment
+            { P0 = (0, 0), P1 = (30, -40), P2 = (70, -40), P3 = (100, 0) });
+        sk.Lines.Add(new LineSeg(100, 0, 100, 40));
+        sk.Lines.Add(new LineSeg(100, 40, 0, 40));
+        sk.Lines.Add(new LineSeg(0, 40, 0, 0));
+        // Порт на левой стенке (как в T36)
+        sk.Zones.Add(new FlowZone { X1 = -4, Y1 = 15, X2 = 4, Y2 = 25, Pressure = 5, Temperature = 20 });
+
+        string? err = sk.Rasterize(-20, -60, 60, 60, 4, out var solid, out _, out _);
+        int wallCells = 0, interiorCells = 0;
+        if (err is null)
+            for (int k = 0; k < solid.Length; k++)
+            {
+                if (solid[k] == 1) wallCells++;
+                if (solid[k] == 0) interiorCells++;
+            }
+
+        var bz = (BezierSegment)sk.Segments[0];
+        var chain = bz.Chain();
+        bool startOk = Math.Abs(chain[0].X) < 0.01 && Math.Abs(chain[0].Y) < 0.01;
+        bool endOk = Math.Abs(chain[^1].X - 100) < 0.01 && Math.Abs(chain[^1].Y) < 0.01;
+        var b = bz.Bounds();
+        bool boundsOk = b.MinX <= 0.5 && b.MaxX >= 99.5 && b.MinY <= -29 && b.MaxY >= -0.5;
+
+        Check("T41 кривая Безье в замкнутом контуре",
+            "Chain начинается в P0 и заканчивается в P3; замкнутый контур даёт стенки и внутреннюю область; Bounds охватывают экстремум",
+            err is null && wallCells > 0 && interiorCells > 0 && startOk && endOk && chain.Length >= 16 && boundsOk,
+            $"ошибка: {err ?? "нет"}, стенок: {wallCells}, внутри: {interiorCells}; точек цепи: {chain.Length}; " +
+            $"начало ({N(chain[0].X)};{N(chain[0].Y)}), конец ({N(chain[^1].X)};{N(chain[^1].Y)}); " +
+            $"Bounds ({N(b.MinX)};{N(b.MinY)})..({N(b.MaxX)};{N(b.MaxY)})");
+    }
+
+    // T42 — line-line: perpendicular, parallel, and collinear segments.
+    static void T42()
+    {
+        var perp = Intersections.LineLine(0, 0, 10, 0, 5, -5, 5, 5);
+        var par = Intersections.LineLine(0, 0, 10, 0, 0, 1, 10, 1);
+        var col = Intersections.LineLine(0, 0, 10, 0, 5, 0, 15, 0);
+        bool ok = perp.Count == 1 && Math.Abs(perp[0].X - 5) < 1e-4 && Math.Abs(perp[0].Y) < 1e-4
+               && par.Count == 0 && col.Count == 0;
+        Check("T42 пересечение линия–линия",
+            "перпендикулярные дают 1 точку; параллельные и коллинеарные — 0",
+            ok, $"перпенд: {perp.Count} точек ({N(perp.Count > 0 ? perp[0].X : 0)};{N(perp.Count > 0 ? perp[0].Y : 0)}); " +
+                $"параллельные: {par.Count}; коллинеарные: {col.Count}");
+    }
+
+    // T43 — line-circle: two intersections, tangency, and no intersection.
+    static void T43()
+    {
+        var two = Intersections.LineCircle(-10, 0, 10, 0, 0, 0, 5);
+        var tan = Intersections.LineCircle(-10, 5, 10, 5, 0, 0, 5);
+        var none = Intersections.LineCircle(-10, 6, 10, 6, 0, 0, 5);
+        bool ok = two.Count == 2 && tan.Count == 1 && none.Count == 0;
+        Check("T43 пересечение линия–окружность",
+            "секущая даёт 2 точки, касательная — 1, внешняя — 0",
+            ok, $"секущая: {two.Count}, касательная: {tan.Count} ({N(tan.Count > 0 ? tan[0].X : 0)};{N(tan.Count > 0 ? tan[0].Y : 0)}), внешняя: {none.Count}");
+    }
+
+    // T44 — circle-circle: two intersections, external tangency, and nested circles.
+    static void T44()
+    {
+        var two = Intersections.CircleCircle(0, 0, 5, 6, 0, 5);
+        var tan = Intersections.CircleCircle(0, 0, 5, 10, 0, 5);
+        var nested = Intersections.CircleCircle(0, 0, 5, 1, 0, 2);
+        bool ok = two.Count == 2 && tan.Count == 1 && nested.Count == 0;
+        Check("T44 пересечение окружность–окружность",
+            "пересекающиеся дают 2 точки, касающиеся — 1, вложенные — 0",
+            ok, $"пересечение: {two.Count}, касание: {tan.Count} ({N(tan.Count > 0 ? tan[0].X : 0)};{N(tan.Count > 0 ? tan[0].Y : 0)}), вложенные: {nested.Count}");
+    }
+
+    // T45 — line-arc: an intersection within the arc, outside the arc, and tangency.
+    static void T45()
+    {
+        var inside = Intersections.LineArc(-6, 3, 6, 3, 0, 0, 5, 0, Math.PI / 2, false);
+        var outside = Intersections.LineArc(-6, -3, 6, -3, 0, 0, 5, 0, Math.PI / 2, false);
+        var tangent = Intersections.LineArc(-6, 5, 6, 5, 0, 0, 5, 0, Math.PI / 2, false);
+        bool ok = inside.Count == 1 && outside.Count == 0 && tangent.Count == 1;
+        Check("T45 пересечение линия–дуга",
+            "секущая внутри дуги даёт 1 точку; вне дуги — 0; касательная на границе — 1",
+            ok, $"внутри: {inside.Count} ({N(inside.Count > 0 ? inside[0].X : 0)};{N(inside.Count > 0 ? inside[0].Y : 0)}), " +
+                $"вне: {outside.Count}, касание: {tangent.Count} ({N(tangent.Count > 0 ? tangent[0].X : 0)};{N(tangent.Count > 0 ? tangent[0].Y : 0)})");
+    }
+
+    // T46 — line-spline: a secant intersects; an outside line does not.
+    static void T46()
+    {
+        var sp = new SplineSegment();
+        sp.Points.Add((0, 0)); sp.Points.Add((50, -30)); sp.Points.Add((100, 0));
+        var secant = Intersections.LineSpline(-10, -10, 110, -10, sp);
+        var outside = Intersections.LineSpline(-10, 50, 110, 50, sp);
+        bool ok = secant.Count >= 1 && outside.Count == 0;
+        Check("T46 пересечение линия–сплайн",
+            "секущая линия пересекает сплайн хотя бы в одной точке; внешняя линия не пересекает",
+            ok, $"секущая: {secant.Count} точек, внешняя: {outside.Count}");
+    }
+
+    // T47 — line-Bezier: a secant intersects; an outside line does not.
+    static void T47()
+    {
+        var bz = new BezierSegment { P0 = (0, 0), P1 = (30, -40), P2 = (70, -40), P3 = (100, 0) };
+        var secant = Intersections.LineBezier(-10, -20, 110, -20, bz);
+        var outside = Intersections.LineBezier(-10, 50, 110, 50, bz);
+        bool ok = secant.Count >= 1 && outside.Count == 0;
+        Check("T47 пересечение линия–Безье",
+            "секущая линия пересекает кривую Безье хотя бы в одной точке; внешняя линия не пересекает",
+            ok, $"секущая: {secant.Count} точек, внешняя: {outside.Count}");
+    }
+
+    // T48 — spline-spline: crossing splines intersect; separated splines do not.
+    static void T48()
+    {
+        var a = new SplineSegment();
+        a.Points.Add((0, 0)); a.Points.Add((50, 30)); a.Points.Add((100, 0));
+        var b = new SplineSegment();
+        b.Points.Add((0, 30)); b.Points.Add((50, 0)); b.Points.Add((100, 30));
+        var cross = Intersections.SplineSpline(a, b);
+        var c = new SplineSegment();
+        c.Points.Add((0, 50)); c.Points.Add((50, 80)); c.Points.Add((100, 50));
+        var apart = Intersections.SplineSpline(a, c);
+        bool ok = cross.Count >= 1 && apart.Count == 0;
+        Check("T48 пересечение сплайн–сплайн",
+            "пересекающиеся сплайны дают ≥1 точку; расходящиеся — 0",
+            ok, $"пересекающиеся: {cross.Count} точек, расходящиеся: {apart.Count}");
+    }
+
+    // T49 — Bezier-Bezier: crossing curves intersect; separated curves do not.
+    static void T49()
+    {
+        var a = new BezierSegment { P0 = (0, 0), P1 = (30, 40), P2 = (70, 40), P3 = (100, 0) };
+        var b = new BezierSegment { P0 = (0, 40), P1 = (30, 0), P2 = (70, 0), P3 = (100, 40) };
+        var cross = Intersections.BezierBezier(a, b);
+        var c = new BezierSegment { P0 = (0, 80), P1 = (30, 120), P2 = (70, 120), P3 = (100, 80) };
+        var apart = Intersections.BezierBezier(a, c);
+        bool ok = cross.Count >= 1 && apart.Count == 0;
+        Check("T49 пересечение Безье–Безье",
+            "пересекающиеся кривые Безье дают ≥1 точку; расходящиеся — 0",
+            ok, $"пересекающиеся: {cross.Count} точек, расходящиеся: {apart.Count}");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 23 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 29 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32), ("T33", T33), ("T34", T34), ("T35", T35) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32), ("T33", T33), ("T34", T34), ("T35", T35), ("T36", T36), ("T37", T37), ("T38", T38), ("T39", T39), ("T40", T40), ("T41", T41), ("T42", T42), ("T43", T43), ("T44", T44), ("T45", T45), ("T46", T46), ("T47", T47), ("T48", T48), ("T49", T49) };
         foreach (var t in tests)
         {
             try { t.Run(); }

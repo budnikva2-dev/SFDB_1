@@ -16,7 +16,7 @@ namespace SFDB_1;
 public partial class MainWindow : Window
 {
     readonly Sketch sketch = new();
-    enum Tool { Line, Polyline, Rect, Circle, Trim, Port, Gate, Eraser }
+    enum Tool { Line, Polyline, Rect, Circle, Arc, Ellipse, Spline, Bezier, Snap, Trim, Port, Gate, Eraser }
     Tool tool = Tool.Line;
 
     // линии: сегмент + его View; зоны: зона + View
@@ -26,11 +26,24 @@ public partial class MainWindow : Window
 
     Point? pending;
     List<Point>? polyPoints;                 // незавершённая точка линии
+    List<Point>? splinePoints;
+    List<Point>? bezierPoints;
     Polyline? rubberLine;
     Rectangle? zonePreview;
     Point? zoneStart;
     Point? gateStart;
     Line? gatePreview;
+    int arcPhase;
+    Point arcCenter;
+    double arcRadius, arcStartAngle;
+    int ellipsePhase;
+    Point ellCenter, ellAxis1;
+    TextBox? diameterInput;
+    bool suppressDiameterCommitClick;
+    Shape? snapIndicator;
+    System.Windows.Threading.DispatcherTimer? snapIndicatorTimer;
+    SnapResult lastSnap;
+    bool hasLastSnap;
     readonly Dictionary<Gate, Line> gateViews = new();
 
     FluidSolver? solver;
@@ -67,6 +80,7 @@ public partial class MainWindow : Window
     {
         activeLine = null; activeNode = -1; dragLine = null; dragIndex = -1;
         weldGroup = null; weldDragging = false;
+        splinePoints = null; bezierPoints = null;
     }
 
     void NodeHint(string action)
@@ -383,15 +397,58 @@ public partial class MainWindow : Window
         RebuildNodeLayer();
     }
 
+    SnapMask CurrentSnapMask => tool switch
+    {
+        Tool.Line or Tool.Polyline or Tool.Rect or Tool.Circle or Tool.Arc or Tool.Ellipse or Tool.Snap
+            when SnapOn.IsChecked == true => SnapMask.End | SnapMask.Mid | SnapMask.Center | SnapMask.Intersection | SnapMask.Grid,
+        _ => SnapMask.None
+    };
+
     Point ScreenToWorld(Point p)
     {
         double x = (p.X - panX) / zoom, y = (p.Y - panY) / zoom;
-        if (SnapOn.IsChecked == true)
+        var mask = CurrentSnapMask;
+        if (mask != SnapMask.None)
         {
-            x = Math.Round(x / SnapStep) * SnapStep;
-            y = Math.Round(y / SnapStep) * SnapStep;
+            var snap = sketch.SnapTo(x, y, zoom, mask, gridStep: SnapStep);
+            lastSnap = snap;
+            hasLastSnap = snap.Found;
+            if (snap.Found) { x = snap.X; y = snap.Y; }
         }
+        else hasLastSnap = false;
         return new Point(x, y);
+    }
+
+    void ShowSnapIndicator()
+    {
+        if (!hasLastSnap) return;
+        if (snapIndicator is null)
+        {
+            snapIndicator = new Ellipse
+            {
+                Width = 8 / zoom, Height = 8 / zoom,
+                Stroke = Brushes.Gold, StrokeThickness = 1.5 / zoom,
+                Fill = Brushes.Transparent, IsHitTestVisible = false
+            };
+            Canvas.SetZIndex(snapIndicator, 9);
+            Scene.Children.Add(snapIndicator);
+        }
+        snapIndicator.Width = snapIndicator.Height = 8 / zoom;
+        snapIndicator.StrokeThickness = 1.5 / zoom;
+        Canvas.SetLeft(snapIndicator, lastSnap.X - 4 / zoom);
+        Canvas.SetTop(snapIndicator, lastSnap.Y - 4 / zoom);
+        snapIndicator.Visibility = Visibility.Visible;
+        snapIndicatorTimer ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        snapIndicatorTimer.Stop();
+        snapIndicatorTimer.Tick -= SnapIndicatorTimer_Tick;
+        snapIndicatorTimer.Tick += SnapIndicatorTimer_Tick;
+        snapIndicatorTimer.Start();
+    }
+
+    void SnapIndicatorTimer_Tick(object? sender, EventArgs e)
+    {
+        snapIndicatorTimer?.Stop();
+        if (snapIndicator is not null) snapIndicator.Visibility = Visibility.Hidden;
     }
 
     // ---------- Чипы ----------
@@ -404,10 +461,13 @@ public partial class MainWindow : Window
             tool = tag switch
             {
                 "Line" => Tool.Line, "Polyline" => Tool.Polyline, "Rect" => Tool.Rect,
-                "Circle" => Tool.Circle, "Trim" => Tool.Trim, "Eraser" => Tool.Eraser,
+                "Circle" => Tool.Circle, "Arc" => Tool.Arc, "Ellipse" => Tool.Ellipse,
+                "Spline" => Tool.Spline, "Bezier" => Tool.Bezier,
+                "Snap" => Tool.Snap, "Trim" => Tool.Trim, "Eraser" => Tool.Eraser,
                 _ => tool
             };
-            foreach (var btn in new[] { BtnLine, BtnPolyline, BtnRect, BtnCircle, BtnTrim, BtnEraser })
+            if (tool == Tool.Snap) SnapOn.IsChecked = true;
+            foreach (var btn in new[] { BtnLine, BtnPolyline, BtnRect, BtnCircle, BtnArc, BtnEllipse, BtnSnap, BtnTrim, BtnEraser })
                 if (btn is not null && btn != tb) btn.IsChecked = false;
             Status.Foreground = Brushes.LightGreen;
             Status.Text = $"Инструмент: {tag}";
@@ -430,9 +490,13 @@ public partial class MainWindow : Window
         if (BtnPolyline is not null) BtnPolyline.IsChecked = tool == Tool.Polyline;
         if (BtnRect is not null) BtnRect.IsChecked = tool == Tool.Rect;
         if (BtnCircle is not null) BtnCircle.IsChecked = tool == Tool.Circle;
+        if (BtnArc is not null) BtnArc.IsChecked = tool == Tool.Arc;
+        if (BtnEllipse is not null) BtnEllipse.IsChecked = tool == Tool.Ellipse;
+        if (BtnSnap is not null) BtnSnap.IsChecked = tool == Tool.Snap;
         if (BtnTrim is not null) BtnTrim.IsChecked = tool == Tool.Trim;
         if (BtnEraser is not null) BtnEraser.IsChecked = tool == Tool.Eraser;
-        pending = null; polyPoints = null;
+        pending = null; polyPoints = null; splinePoints = null; bezierPoints = null; arcPhase = ellipsePhase = 0;
+        if (diameterInput is not null) { View.Children.Remove(diameterInput); diameterInput = null; }
         if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
     }
 
@@ -479,8 +543,17 @@ public partial class MainWindow : Window
     void Field_LeftDown(object sender, MouseButtonEventArgs e)
     {
         if (!EnterConstructorIfAllowed()) return;
+        if (suppressDiameterCommitClick) { suppressDiameterCommitClick = false; return; }
+        if (diameterInput is not null)
+        {
+            bool hasDiameter = !string.IsNullOrWhiteSpace(diameterInput.Text);
+            if (hasDiameter) { CompleteDiameterInput(); return; }
+            View.Children.Remove(diameterInput);
+            diameterInput = null;
+        }
         var screen = e.GetPosition(View);
         var world = ScreenToWorld(screen);
+        if (hasLastSnap && CurrentSnapMask != SnapMask.None) ShowSnapIndicator();
 
         // Double-click and node editing (round 19).
         var wpick = sketch.PickAt(world.X, world.Y, zoom);
@@ -503,7 +576,8 @@ public partial class MainWindow : Window
                 BeginWeldDrag(world.X, world.Y);
                 return;
             }
-            ClearNodeEdit(); RebuildNodeLayer();
+            if (tool != Tool.Spline) ClearNodeEdit();
+            RebuildNodeLayer();
             return;
         }
         if (weldGroup is not null)
@@ -586,6 +660,17 @@ public partial class MainWindow : Window
         {
             if (pending is { } center)
             {
+                if (diameterInput is not null)
+                {
+                    if (!string.IsNullOrWhiteSpace(diameterInput.Text))
+                    {
+                        CompleteDiameterInput();
+                        return;
+                    }
+                    // The second click is the legacy radius gesture when no diameter was entered.
+                    View.Children.Remove(diameterInput);
+                    diameterInput = null;
+                }
                 double r = Math.Sqrt((world.X-center.X)*(world.X-center.X)+(world.Y-center.Y)*(world.Y-center.Y));
                 if (r > 1)
                 {
@@ -593,7 +678,120 @@ public partial class MainWindow : Window
                     pending = null;
                 }
             }
-            else pending = world;
+            else
+            {
+                pending = world;
+                var inputPosition = screen;
+                diameterInput = new TextBox
+                {
+                    Width = 74, Height = 26, Text = "", FontSize = 13,
+                    Background = Brushes.White, Foreground = Brushes.Black,
+                    BorderBrush = Brushes.DodgerBlue, BorderThickness = new Thickness(1),
+                    ToolTip = "Введите диаметр и нажмите Enter"
+                };
+                Canvas.SetLeft(diameterInput, inputPosition.X);
+                Canvas.SetTop(diameterInput, inputPosition.Y);
+                View.Children.Add(diameterInput);
+                diameterInput.KeyDown += DiameterInput_KeyDown;
+                diameterInput.LostFocus += DiameterInput_LostFocus;
+                diameterInput.Focus();
+                diameterInput.SelectAll();
+            }
+        }
+        else if (tool == Tool.Spline)
+        {
+            // Collect spline control points; a double-click or Enter completes the spline.
+            splinePoints ??= new List<Point>();
+            splinePoints.Add(world);
+            if (rubberLine is not null) Scene.Children.Remove(rubberLine);
+            rubberLine = AddRubber();
+            var pc = new PointCollection();
+            foreach (var p in splinePoints) pc.Add(p);
+            rubberLine.Points = pc;
+            Status.Foreground = Brushes.LightGreen;
+            Status.Text = $"Сплайн: {splinePoints.Count} точек · двойной клик или Enter — завершить";
+        }
+        else if (tool == Tool.Bezier)
+        {
+            bezierPoints ??= new List<Point>();
+            bezierPoints.Add(world);
+            if (bezierPoints.Count == 4)
+            {
+                var seg = new SFDB_1.Fluid.BezierSegment
+                {
+                    P0 = (bezierPoints[0].X, bezierPoints[0].Y),
+                    P1 = (bezierPoints[1].X, bezierPoints[1].Y),
+                    P2 = (bezierPoints[2].X, bezierPoints[2].Y),
+                    P3 = (bezierPoints[3].X, bezierPoints[3].Y)
+                };
+                AddSegment(seg);
+                bezierPoints.Clear();
+                Status.Foreground = Brushes.LightGreen;
+                Status.Text = "Кривая Безье добавлена (4 контрольные точки)";
+            }
+            else
+            {
+                Status.Foreground = Brushes.LightGreen;
+                Status.Text = $"Безье: точка {bezierPoints.Count}/4 · кликните ещё {4 - bezierPoints.Count}";
+            }
+        }
+        else if (tool == Tool.Arc)
+        {
+            if (arcPhase == 0)
+            {
+                arcCenter = world;
+                arcPhase = 1;
+            }
+            else if (arcPhase == 1)
+            {
+                arcRadius = Math.Sqrt((world.X - arcCenter.X) * (world.X - arcCenter.X)
+                                    + (world.Y - arcCenter.Y) * (world.Y - arcCenter.Y));
+                if (arcRadius > 1)
+                {
+                    arcStartAngle = Math.Atan2(world.Y - arcCenter.Y, world.X - arcCenter.X);
+                    arcPhase = 2;
+                }
+            }
+            else
+            {
+                double endAngle = Math.Atan2(world.Y - arcCenter.Y, world.X - arcCenter.X);
+                if (Math.Abs(endAngle - arcStartAngle) > 1e-6)
+                    AddSegment(new SFDB_1.Fluid.ArcSegment { CX = arcCenter.X, CY = arcCenter.Y, Radius = arcRadius,
+                        StartAngle = arcStartAngle, EndAngle = endAngle });
+                arcPhase = 0;
+                if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
+            }
+        }
+        else if (tool == Tool.Ellipse)
+        {
+            if (ellipsePhase == 0)
+            {
+                ellCenter = world;
+                ellipsePhase = 1;
+            }
+            else if (ellipsePhase == 1)
+            {
+                ellAxis1 = world;
+                if (Math.Sqrt((world.X - ellCenter.X) * (world.X - ellCenter.X)
+                            + (world.Y - ellCenter.Y) * (world.Y - ellCenter.Y)) > 1)
+                    ellipsePhase = 2;
+            }
+            else
+            {
+                double dx = ellAxis1.X - ellCenter.X, dy = ellAxis1.Y - ellCenter.Y;
+                double a = Math.Sqrt(dx * dx + dy * dy);
+                double rotation = Math.Atan2(dy, dx);
+                double b = Math.Abs(-(world.X - ellCenter.X) * Math.Sin(rotation)
+                                     + (world.Y - ellCenter.Y) * Math.Cos(rotation));
+                if (a > 1 && b > 1)
+                    AddSegment(new EllipseSegment { CX = ellCenter.X, CY = ellCenter.Y, A = a, B = b, Rotation = rotation });
+                ellipsePhase = 0;
+                if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
+            }
+        }
+        else if (tool == Tool.Snap)
+        {
+            ShowSnapIndicator();
         }
         else if (tool == Tool.Trim)
         {
@@ -662,6 +860,44 @@ public partial class MainWindow : Window
             Canvas.SetZIndex(zonePreview, 3);
             Scene.Children.Add(zonePreview);
         }
+    }
+
+    void DiameterInput_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        CompleteDiameterInput();
+    }
+
+    void DiameterInput_LostFocus(object sender, RoutedEventArgs e)
+    {
+        bool hadInput = !string.IsNullOrWhiteSpace(diameterInput?.Text);
+        CompleteDiameterInput();
+        suppressDiameterCommitClick = hadInput;
+    }
+
+    void CompleteDiameterInput()
+    {
+        var input = diameterInput;
+        if (input is null) return;
+        diameterInput = null;
+        input.KeyDown -= DiameterInput_KeyDown;
+        input.LostFocus -= DiameterInput_LostFocus;
+        View.Children.Remove(input);
+
+        // Leaving an empty field is the gesture that permits the legacy second-click radius path.
+        if (!double.TryParse(input.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double diameter)
+            && !double.TryParse(input.Text, NumberStyles.Float, CultureInfo.CurrentCulture, out diameter))
+            return;
+        if (pending is not { } center || diameter <= 0 || !double.IsFinite(diameter))
+        {
+            pending = null;
+            Status.Foreground = Brushes.Orange;
+            Status.Text = "Диаметр должен быть положительным числом";
+            return;
+        }
+        AddSegment(new CircleSegment { CX = center.X, CY = center.Y, Radius = diameter / 2 });
+        pending = null;
     }
 
     Polyline MakeLineView(LineSeg l)
@@ -850,6 +1086,16 @@ public partial class MainWindow : Window
         if (!EnterConstructorIfAllowed()) return;
         if (weldDragging) { FinishWeldDrag(); return; }
         if (dragLine is not null) { FinishNodeDrag(); return; }
+        if (tool == Tool.Spline && e.ClickCount == 2 && splinePoints is not null && splinePoints.Count >= 2)
+        {
+            var seg = new SplineSegment();
+            foreach (var p in splinePoints) seg.Points.Add((p.X, p.Y));
+            AddSegment(seg);
+            splinePoints.Clear();
+            if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
+            Status.Foreground = Brushes.LightGreen;
+            Status.Text = $"Сплайн добавлен ({seg.Points.Count} точек)";
+        }
         if (gateStart is { } gs && gatePreview is not null)
         {
             var gw = ScreenToWorld(e.GetPosition(View));
@@ -896,6 +1142,7 @@ public partial class MainWindow : Window
         CrossH.X1 = 0; CrossH.X2 = View.ActualWidth; CrossH.Y1 = screen.Y; CrossH.Y2 = screen.Y;
         CrossV.Y1 = 0; CrossV.Y2 = View.ActualHeight; CrossV.X1 = screen.X; CrossV.X2 = screen.X;
         var world = ScreenToWorld(screen);
+        if (hasLastSnap && CurrentSnapMask != SnapMask.None) ShowSnapIndicator();
         CoordBar.Text = $"X={world.X:F0}  Y={world.Y:F0}";
         CoordTip.Visibility = Visibility.Visible;
         CoordTipText.Text = $"{world.X:F0}; {world.Y:F0}";
@@ -956,6 +1203,49 @@ public partial class MainWindow : Window
             }
             rubberLine ??= AddRubber();
             rubberLine.Points = new PointCollection { p0, p };
+        }
+        else if (tool == Tool.Arc && arcPhase > 0)
+        {
+            rubberLine ??= AddRubber();
+            var preview = new PointCollection();
+            if (arcPhase == 1)
+            {
+                preview.Add(arcCenter);
+                preview.Add(world);
+            }
+            else
+            {
+                double endAngle = Math.Atan2(world.Y - arcCenter.Y, world.X - arcCenter.X);
+                var arcPreview = new SFDB_1.Fluid.ArcSegment { CX = arcCenter.X, CY = arcCenter.Y, Radius = arcRadius,
+                    StartAngle = arcStartAngle, EndAngle = endAngle };
+                foreach (var point in arcPreview.Chain()) preview.Add(new Point(point.X, point.Y));
+            }
+            rubberLine.Points = preview;
+        }
+        else if (tool == Tool.Ellipse && ellipsePhase > 0)
+        {
+            rubberLine ??= AddRubber();
+            var preview = new PointCollection();
+            if (ellipsePhase == 1)
+            {
+                preview.Add(ellCenter);
+                preview.Add(world);
+            }
+            else
+            {
+                double dx = ellAxis1.X - ellCenter.X, dy = ellAxis1.Y - ellCenter.Y;
+                double a = Math.Sqrt(dx * dx + dy * dy);
+                double rotation = Math.Atan2(dy, dx);
+                double b = Math.Abs(-(world.X - ellCenter.X) * Math.Sin(rotation)
+                                     + (world.Y - ellCenter.Y) * Math.Cos(rotation));
+                if (a > 0 && b > 0)
+                {
+                    var ellipsePreview = new EllipseSegment { CX = ellCenter.X, CY = ellCenter.Y,
+                        A = a, B = b, Rotation = rotation };
+                    foreach (var point in ellipsePreview.Chain()) preview.Add(new Point(point.X, point.Y));
+                }
+            }
+            rubberLine.Points = preview;
         }
         if (gateStart is { } gs && gatePreview is not null)
         {
@@ -1627,7 +1917,7 @@ public partial class MainWindow : Window
             foreach (var v in segmentViews.Values) Scene.Children.Remove(v);
             lineViews.Clear(); zoneViews.Clear(); segmentViews.Clear();
             if (fieldImage is not null) { Scene.Children.Remove(fieldImage); fieldImage = null; }
-            solverGen++; stepping = false; solver = null; fieldBmp = null; pending = null;
+            solverGen++; stepping = false; solver = null; fieldBmp = null; pending = null; splinePoints = null; bezierPoints = null;
             if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
             foreach (var v in gateViews.Values) Scene.Children.Remove(v);
             gateViews.Clear();
@@ -2227,6 +2517,7 @@ public partial class MainWindow : Window
         lineViews.Clear(); zoneViews.Clear(); gateViews.Clear(); segmentViews.Clear();
         sketch.ClearAll();
         ClearNodeEdit();
+        splinePoints = null; bezierPoints = null;
         vecDraw.Children.Clear();
         if (fieldImage is not null) { Scene.Children.Remove(fieldImage); fieldImage = null; }
         if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }

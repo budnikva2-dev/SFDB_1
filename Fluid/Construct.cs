@@ -20,12 +20,31 @@ public struct PickTarget
     public FlowZone? Zone;
 }
 
+/// <summary>Specifies the sketch feature kinds eligible for cursor snapping.</summary>
+[System.Flags]
+public enum SnapMask { None = 0, End = 1, Mid = 2, Center = 4, Intersection = 8, Grid = 16 }
+
+/// <summary>Represents a snap point found near the cursor.</summary>
+public struct SnapResult
+{
+    /// <summary>Stores the snapped coordinates in sketch space.</summary>
+    public double X, Y;
+    /// <summary>Stores the kind of feature that supplied the snap point.</summary>
+    public SnapMask Kind;
+    /// <summary>Indicates whether a snap point was found.</summary>
+    public bool Found;
+}
+
 /// <summary>Base type for polymorphically serialized sketch geometry.</summary>
 [System.Text.Json.Serialization.JsonPolymorphic(TypeDiscriminatorPropertyName = "$type")]
 [System.Text.Json.Serialization.JsonDerivedType(typeof(LineSegment), "line")]
 [System.Text.Json.Serialization.JsonDerivedType(typeof(PolylineSegment), "polyline")]
 [System.Text.Json.Serialization.JsonDerivedType(typeof(RectSegment), "rect")]
 [System.Text.Json.Serialization.JsonDerivedType(typeof(CircleSegment), "circle")]
+[System.Text.Json.Serialization.JsonDerivedType(typeof(ArcSegment), "arc")]
+[System.Text.Json.Serialization.JsonDerivedType(typeof(EllipseSegment), "ellipse")]
+[System.Text.Json.Serialization.JsonDerivedType(typeof(SplineSegment), "spline")]
+[System.Text.Json.Serialization.JsonDerivedType(typeof(BezierSegment), "bezier")]
 public abstract class SketchSegment
 {
     /// <summary>Gets the ordered point chain used for rasterization.</summary>
@@ -213,6 +232,311 @@ public class CircleSegment : SketchSegment
     public override SketchSegment Clone() => new CircleSegment { CX=CX, CY=CY, Radius=Radius, HWall=HWall, TWall=TWall, Name=Name };
 }
 
+/// <summary>A circular arc stored by center, radius and start/end angles in radians.</summary>
+public class ArcSegment : SketchSegment
+{
+    /// <summary>Stores the center, radius and endpoint angles of the arc.</summary>
+    public double CX, CY, Radius, StartAngle, EndAngle;
+    /// <summary>Stores whether the arc is traversed clockwise.</summary>
+    public bool Clockwise = false;
+    /// <summary>Stores the wall heat-transfer coefficient and ambient temperature.</summary>
+    public double HWall = 0.1, TWall = 20.0;
+    /// <summary>Stores the optional segment name.</summary>
+    public string Name = "";
+
+    /// <summary>Approximates the arc as an ordered point chain.</summary>
+    /// <returns>The sampled arc points.</returns>
+    public override (double X, double Y)[] Chain()
+    {
+        double sweep = EndAngle - StartAngle;
+        if (!Clockwise && sweep < 0) sweep += 2 * Math.PI;
+        if (Clockwise && sweep > 0) sweep -= 2 * Math.PI;
+        int steps = Math.Max(8, (int)(Math.Abs(sweep) * Radius / 2.0));
+        var pts = new (double X, double Y)[steps + 1];
+        for (int i = 0; i <= steps; i++)
+        {
+            double a = StartAngle + sweep * i / steps;
+            pts[i] = (CX + Radius * Math.Cos(a), CY + Radius * Math.Sin(a));
+        }
+        return pts;
+    }
+
+    /// <summary>Calculates axis-aligned bounds from the sampled arc.</summary>
+    /// <returns>The minimum and maximum arc coordinates.</returns>
+    public override (double MinX, double MinY, double MaxX, double MaxY) Bounds()
+    {
+        var p = Chain();
+        double minX = p[0].X, minY = p[0].Y, maxX = minX, maxY = minY;
+        for (int i = 1; i < p.Length; i++)
+        {
+            if (p[i].X < minX) minX = p[i].X; if (p[i].Y < minY) minY = p[i].Y;
+            if (p[i].X > maxX) maxX = p[i].X; if (p[i].Y > maxY) maxY = p[i].Y;
+        }
+        return (minX, minY, maxX, maxY);
+    }
+
+    /// <summary>Creates an equivalent copy of this arc.</summary>
+    /// <returns>A new arc segment with the same geometry and wall properties.</returns>
+    public override SketchSegment Clone() => new ArcSegment
+    {
+        CX = CX, CY = CY, Radius = Radius, StartAngle = StartAngle, EndAngle = EndAngle,
+        Clockwise = Clockwise, HWall = HWall, TWall = TWall, Name = Name
+    };
+}
+
+/// <summary>An ellipse stored by center, semi-axes and rotation angle in radians.</summary>
+public class EllipseSegment : SketchSegment
+{
+    /// <summary>Stores the center, semi-axis lengths and rotation of the ellipse.</summary>
+    public double CX, CY, A, B, Rotation;
+    /// <summary>Stores the wall heat-transfer coefficient and ambient temperature.</summary>
+    public double HWall = 0.1, TWall = 20.0;
+    /// <summary>Stores the optional segment name.</summary>
+    public string Name = "";
+
+    /// <summary>Approximates the ellipse as an ordered point chain.</summary>
+    /// <returns>The sampled ellipse points.</returns>
+    public override (double X, double Y)[] Chain()
+    {
+        int steps = Math.Max(32, (int)(Math.PI * (A + B) / 2.0));
+        var pts = new (double X, double Y)[steps + 1];
+        double cosR = Math.Cos(Rotation), sinR = Math.Sin(Rotation);
+        for (int i = 0; i <= steps; i++)
+        {
+            double t = 2 * Math.PI * i / steps;
+            double ex = A * Math.Cos(t), ey = B * Math.Sin(t);
+            pts[i] = (CX + ex * cosR - ey * sinR, CY + ex * sinR + ey * cosR);
+        }
+        return pts;
+    }
+
+    /// <summary>Calculates axis-aligned bounds from the sampled ellipse.</summary>
+    /// <returns>The minimum and maximum ellipse coordinates.</returns>
+    public override (double MinX, double MinY, double MaxX, double MaxY) Bounds()
+    {
+        var p = Chain();
+        double minX = p[0].X, minY = p[0].Y, maxX = minX, maxY = minY;
+        for (int i = 1; i < p.Length; i++)
+        {
+            if (p[i].X < minX) minX = p[i].X; if (p[i].Y < minY) minY = p[i].Y;
+            if (p[i].X > maxX) maxX = p[i].X; if (p[i].Y > maxY) maxY = p[i].Y;
+        }
+        return (minX, minY, maxX, maxY);
+    }
+
+    /// <summary>Creates an equivalent copy of this ellipse.</summary>
+    /// <returns>A new ellipse segment with the same geometry and wall properties.</returns>
+    public override SketchSegment Clone() => new EllipseSegment
+    {
+        CX = CX, CY = CY, A = A, B = B, Rotation = Rotation,
+        HWall = HWall, TWall = TWall, Name = Name
+    };
+}
+
+/// <summary>An interpolating cubic spline through control points; its wall passes through every point.
+/// <see cref="Chain"/> returns a polyline approximation. Closure is determined by matching the first and last points.</summary>
+public class SplineSegment : SketchSegment
+{
+    /// <summary>Stores the ordered control points interpolated by the spline.</summary>
+    public List<(double X, double Y)> Points = new();
+    /// <summary>Stores the wall heat-transfer coefficient and ambient temperature.</summary>
+    public double HWall = 0.1, TWall = 20.0;
+    /// <summary>Stores the optional segment name.</summary>
+    public string Name = "";
+
+    /// <inheritdoc />
+    public override (double X, double Y)[] Chain()
+    {
+        if (Points.Count < 2) return Points.Select(p => (p.X, p.Y)).ToArray();
+        int n = Points.Count;
+        bool closed = Math.Abs(Points[0].X - Points[n - 1].X) < 1e-9
+                   && Math.Abs(Points[0].Y - Points[n - 1].Y) < 1e-9;
+        // Use the natural cubic spline independently for X and Y over the uniform parameter t=0..n-1.
+        double[] tx = new double[n], ty = new double[n];
+        for (int i = 0; i < n; i++) { tx[i] = Points[i].X; ty[i] = Points[i].Y; }
+        double[] mx = NaturalCubicSpline(tx, closed);
+        double[] my = NaturalCubicSpline(ty, closed);
+        // Sample each interval densely enough to keep the polyline approximation smooth.
+        var result = new List<(double X, double Y)>();
+        int segs = closed ? n - 1 : n - 1;
+        for (int i = 0; i < segs; i++)
+        {
+            double dx = tx[i + 1] - tx[i], dy = ty[i + 1] - ty[i];
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            int sub = Math.Max(4, (int)(len / 2.0));
+            for (int s = 0; s <= sub; s++)
+            {
+                double t = (double)s / sub;
+                double x = CubicEval(tx[i], tx[i + 1], mx[i], mx[i + 1], t);
+                double y = CubicEval(ty[i], ty[i + 1], my[i], my[i + 1], t);
+                // Avoid duplicate vertices at adjacent interval boundaries.
+                if (result.Count == 0 || Math.Abs(result[^1].X - x) > 1e-12 || Math.Abs(result[^1].Y - y) > 1e-12)
+                    result.Add((x, y));
+            }
+        }
+        if (closed && result.Count > 0)
+        {
+            var first = result[0];
+            if (Math.Abs(result[^1].X - first.X) > 1e-9 || Math.Abs(result[^1].Y - first.Y) > 1e-9)
+                result.Add(first);
+        }
+        return result.ToArray();
+    }
+
+    /// <inheritdoc />
+    public override (double MinX, double MinY, double MaxX, double MaxY) Bounds()
+    {
+        var p = Chain();
+        if (p.Length == 0) return (0, 0, 0, 0);
+        double minX = p[0].X, minY = p[0].Y, maxX = minX, maxY = minY;
+        for (int i = 1; i < p.Length; i++)
+        {
+            if (p[i].X < minX) minX = p[i].X; if (p[i].Y < minY) minY = p[i].Y;
+            if (p[i].X > maxX) maxX = p[i].X; if (p[i].Y > maxY) maxY = p[i].Y;
+        }
+        return (minX, minY, maxX, maxY);
+    }
+
+    /// <inheritdoc />
+    public override SketchSegment Clone()
+    {
+        var c = new SplineSegment { HWall = HWall, TWall = TWall, Name = Name };
+        foreach (var p in Points) c.Points.Add(p);
+        return c;
+    }
+
+    /// <summary>Calculates the second derivatives of a natural cubic spline; closed curves currently use
+    /// the natural spline approximation for the periodic case.</summary>
+    /// <param name="y">The coordinate values at the control points.</param>
+    /// <param name="periodic">Indicates whether the control points form a closed curve.</param>
+    /// <returns>The second derivative at each control point.</returns>
+    static double[] NaturalCubicSpline(double[] y, bool periodic)
+    {
+        int n = y.Length;
+        if (n < 3) return new double[n];
+        double[] h = new double[n - 1];
+        for (int i = 0; i < n - 1; i++) h[i] = 1.0;
+        double[] alpha = new double[n];
+        for (int i = 1; i < n - 1; i++)
+            alpha[i] = 3.0 * ((y[i + 1] - y[i]) / h[i] - (y[i] - y[i - 1]) / h[i - 1]);
+        double[] l = new double[n], mu = new double[n], z = new double[n], M = new double[n];
+        if (!periodic)
+        {
+            l[0] = 1; mu[0] = 0; z[0] = 0;
+            for (int i = 1; i < n - 1; i++)
+            {
+                l[i] = 2.0 * (h[i - 1] + h[i]) - h[i - 1] * mu[i - 1];
+                mu[i] = h[i] / l[i];
+                z[i] = (alpha[i] - h[i - 1] * z[i - 1]) / l[i];
+            }
+            l[n - 1] = 1; z[n - 1] = 0; M[n - 1] = 0;
+            for (int j = n - 2; j >= 0; j--)
+                M[j] = z[j] - mu[j] * M[j + 1];
+        }
+        else
+        {
+            // Periodic spline: M[0]=M[n-1], with a continuous first derivative at the seam.
+            // Solve the cyclic tridiagonal system using a modified Thomas algorithm.
+            int nm = n - 1;
+            double[] a = new double[nm], b = new double[nm], c = new double[nm], d = new double[nm];
+            for (int i = 0; i < nm; i++)
+            {
+                int im1 = i > 0 ? i - 1 : nm - 1;
+                a[i] = h[im1];
+                b[i] = 2.0 * (h[im1] + h[i]);
+                c[i] = h[i];
+                d[i] = alpha[i + 1];
+            }
+            // Sherman-Morrison modification for the cyclic system.
+            double gamma = -b[0];
+            b[0] -= gamma;
+            b[nm - 1] -= a[0] * c[nm - 1] / gamma;
+            // Forward elimination.
+            for (int i = 1; i < nm; i++)
+            {
+                double m = a[i] / b[i - 1];
+                b[i] -= m * c[i - 1];
+                d[i] -= m * d[i - 1];
+            }
+            // Back substitution.
+            double[] x = new double[nm];
+            x[nm - 1] = d[nm - 1] / b[nm - 1];
+            for (int i = nm - 2; i >= 0; i--)
+                x[i] = (d[i] - c[i] * x[i + 1]) / b[i];
+            for (int i = 0; i < nm; i++) M[i + 1] = x[i];
+            M[0] = M[nm];
+        }
+        return M;
+    }
+
+    /// <summary>Evaluates the cubic polynomial on [0,1] from endpoint values and second derivatives.</summary>
+    /// <param name="y0">The value at the start of the interval.</param>
+    /// <param name="y1">The value at the end of the interval.</param>
+    /// <param name="m0">The second derivative at the start of the interval.</param>
+    /// <param name="m1">The second derivative at the end of the interval.</param>
+    /// <param name="t">The normalized interval coordinate.</param>
+    /// <returns>The interpolated coordinate value.</returns>
+    static double CubicEval(double y0, double y1, double m0, double m1, double t)
+    {
+        double t2 = t * t, t3 = t2 * t;
+        return (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * m0
+             + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * m1;
+    }
+}
+
+/// <summary>A cubic Bezier curve defined by four control points. Chain() approximates it with an adaptive polyline.</summary>
+public class BezierSegment : SketchSegment
+{
+    /// <summary>Stores the four Bezier control points.</summary>
+    public (double X, double Y) P0, P1, P2, P3;
+    /// <summary>Stores the wall heat-transfer coefficient and ambient temperature.</summary>
+    public double HWall = 0.1, TWall = 20.0;
+    /// <summary>Stores the optional segment name.</summary>
+    public string Name = "";
+
+    /// <inheritdoc />
+    public override (double X, double Y)[] Chain()
+    {
+        // Curvature estimates from second differences control tessellation density.
+        double dx1 = P1.X - P0.X, dy1 = P1.Y - P0.Y;
+        double dx2 = P2.X - P1.X, dy2 = P2.Y - P1.Y;
+        double dx3 = P3.X - P2.X, dy3 = P3.Y - P2.Y;
+        double curv = Math.Sqrt((dx2 - dx1) * (dx2 - dx1) + (dy2 - dy1) * (dy2 - dy1))
+                    + Math.Sqrt((dx3 - dx2) * (dx3 - dx2) + (dy3 - dy2) * (dy3 - dy2));
+        double len = Math.Sqrt((P3.X - P0.X) * (P3.X - P0.X) + (P3.Y - P0.Y) * (P3.Y - P0.Y));
+        int steps = Math.Max(16, (int)(len + curv * 4));
+        var pts = new (double X, double Y)[steps + 1];
+        for (int i = 0; i <= steps; i++)
+        {
+            double t = (double)i / steps, u = 1 - t;
+            double x = u*u*u*P0.X + 3*u*u*t*P1.X + 3*u*t*t*P2.X + t*t*t*P3.X;
+            double y = u*u*u*P0.Y + 3*u*u*t*P1.Y + 3*u*t*t*P2.Y + t*t*t*P3.Y;
+            pts[i] = (x, y);
+        }
+        return pts;
+    }
+
+    /// <inheritdoc />
+    public override (double MinX, double MinY, double MaxX, double MaxY) Bounds()
+    {
+        var p = Chain();
+        double minX = p[0].X, minY = p[0].Y, maxX = minX, maxY = minY;
+        for (int i = 1; i < p.Length; i++)
+        {
+            if (p[i].X < minX) minX = p[i].X; if (p[i].Y < minY) minY = p[i].Y;
+            if (p[i].X > maxX) maxX = p[i].X; if (p[i].Y > maxY) maxY = p[i].Y;
+        }
+        return (minX, minY, maxX, maxY);
+    }
+
+    /// <inheritdoc />
+    public override SketchSegment Clone() => new BezierSegment
+    {
+        P0 = P0, P1 = P1, P2 = P2, P3 = P3,
+        HWall = HWall, TWall = TWall, Name = Name
+    };
+}
+
 /// <summary>Примитив-линия (отрезок) контура. Несёт параметры теплообмена через стенку.</summary>
 public class LineSeg
 {
@@ -371,6 +695,72 @@ public class Sketch
         return best is null ? new PickTarget { Kind = PickKind.None } : new PickTarget { Kind = PickKind.Wall, Line = best };
     }
 
+    /// <summary>Finds the nearest eligible geometry feature within the screen-space snap radius.</summary>
+    /// <param name="x">Cursor X coordinate in sketch space.</param>
+    /// <param name="y">Cursor Y coordinate in sketch space.</param>
+    /// <param name="zoom">Current view zoom.</param>
+    /// <param name="mask">Kinds of features eligible for snapping.</param>
+    /// <param name="snapPx">Maximum snap distance in screen pixels.</param>
+    /// <param name="gridStep">Grid spacing in sketch units.</param>
+    /// <returns>The nearest snap candidate, or an unfound result at the cursor position.</returns>
+    public SnapResult SnapTo(double x, double y, double zoom, SnapMask mask, double snapPx = 8, double gridStep = 10)
+    {
+        double r = snapPx / Math.Max(0.05, zoom);
+        double bestD = r;
+        var best = new SnapResult { X = x, Y = y, Found = false };
+
+        void Try(double sx, double sy, SnapMask kind)
+        {
+            double d = Math.Sqrt((sx - x) * (sx - x) + (sy - y) * (sy - y));
+            if (d < bestD) { bestD = d; best = new SnapResult { X = sx, Y = sy, Kind = kind, Found = true }; }
+        }
+
+        if ((mask & SnapMask.End) != 0)
+            foreach (var l in Lines) { Try(l.X1, l.Y1, SnapMask.End); Try(l.X2, l.Y2, SnapMask.End); }
+
+        if ((mask & SnapMask.Mid) != 0)
+        {
+            foreach (var l in Lines)
+            {
+                Try(0.5 * (l.X1 + l.X2), 0.5 * (l.Y1 + l.Y2), SnapMask.Mid);
+                foreach (var n in l.Nodes) Try(n.X, n.Y, SnapMask.Mid);
+            }
+        }
+
+        if ((mask & SnapMask.Center) != 0)
+            foreach (var s in Segments)
+            {
+                if (s is CircleSegment c) Try(c.CX, c.CY, SnapMask.Center);
+                else if (s is ArcSegment a) Try(a.CX, a.CY, SnapMask.Center);
+                else if (s is EllipseSegment e) Try(e.CX, e.CY, SnapMask.Center);
+                else if (s is RectSegment rr) Try(rr.X + rr.W / 2, rr.Y + rr.H / 2, SnapMask.Center);
+            }
+
+        if ((mask & SnapMask.Intersection) != 0)
+            for (int i = 0; i < Lines.Count; i++)
+                for (int j = i + 1; j < Lines.Count; j++)
+                    if (LineLineIntersect(Lines[i], Lines[j], out double ix, out double iy))
+                        Try(ix, iy, SnapMask.Intersection);
+
+        if ((mask & SnapMask.Grid) != 0)
+            Try(Math.Round(x / gridStep) * gridStep, Math.Round(y / gridStep) * gridStep, SnapMask.Grid);
+
+        return best;
+    }
+
+    static bool LineLineIntersect(LineSeg a, LineSeg b, out double x, out double y)
+    {
+        double dx1 = a.X2 - a.X1, dy1 = a.Y2 - a.Y1;
+        double dx2 = b.X2 - b.X1, dy2 = b.Y2 - b.Y1;
+        double den = dx1 * dy2 - dy1 * dx2;
+        if (Math.Abs(den) < 1e-12) { x = y = 0; return false; }
+        double t = ((b.X1 - a.X1) * dy2 - (b.Y1 - a.Y1) * dx2) / den;
+        double u = ((b.X1 - a.X1) * dy1 - (b.Y1 - a.Y1) * dx1) / den;
+        if (t < 0 || t > 1 || u < 0 || u > 1) { x = y = 0; return false; }
+        x = a.X1 + t * dx1; y = a.Y1 + t * dy1;
+        return true;
+    }
+
     /// <summary>Replaces this sketch's contents rather than appending them; the model is the single writer.</summary>
     /// <param name="src">Sketch whose lines, zones, and gates replace the current contents.</param>
     public void ReplaceWith(Sketch src)
@@ -499,9 +889,11 @@ public class Sketch
             {
                 var seg = Segments[si];
                 solver.WallH[k] = seg switch { LineSegment ls => ls.HWall, PolylineSegment ps => ps.HWall,
-                                                RectSegment rs => rs.HWall, CircleSegment cs => cs.HWall, _ => 0 };
+                                                RectSegment rs => rs.HWall, CircleSegment cs => cs.HWall,
+                                                SplineSegment sp => sp.HWall, BezierSegment bz => bz.HWall, _ => 0 };
                 solver.WallT[k] = seg switch { LineSegment ls => ls.TWall, PolylineSegment ps => ps.TWall,
-                                                RectSegment rs => rs.TWall, CircleSegment cs => cs.TWall, _ => 0 };
+                                                RectSegment rs => rs.TWall, CircleSegment cs => cs.TWall,
+                                                SplineSegment sp => sp.TWall, BezierSegment bz => bz.TWall, _ => 0 };
             }
         }
     }

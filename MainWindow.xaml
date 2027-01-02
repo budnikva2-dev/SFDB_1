@@ -273,6 +273,18 @@
                               Style="{StaticResource ToolToggleStyle}">
                     <Ellipse Width="20" Height="20" Stroke="#FFDCE3F0" StrokeThickness="2"/>
                 </ToggleButton>
+                <ToggleButton x:Name="BtnArc" ToolTip="Дуга" Click="Tool_Click" Tag="Arc"
+                              Style="{StaticResource ToolToggleStyle}">
+                    <Path Data="M 4 20 A 12 12 0 0 1 28 20" Stroke="#FFDCE3F0" StrokeThickness="2"/>
+                </ToggleButton>
+                <ToggleButton x:Name="BtnEllipse" ToolTip="Эллипс" Click="Tool_Click" Tag="Ellipse"
+                              Style="{StaticResource ToolToggleStyle}">
+                    <Ellipse Width="20" Height="14" Stroke="#FFDCE3F0" StrokeThickness="2"/>
+                </ToggleButton>
+                <ToggleButton x:Name="BtnSnap" ToolTip="Привязка" Click="Tool_Click" Tag="Snap"
+                              Style="{StaticResource ToolToggleStyle}">
+                    <Path Data="M 16 4 L 16 28 M 4 16 L 28 16 M 10 10 L 22 22 M 22 10 L 10 22" Stroke="#FFDCE3F0" StrokeThickness="2"/>
+                </ToggleButton>
                 <Separator Margin="0,4"/>
                 <ToggleButton x:Name="BtnTrim" ToolTip="Обрезка" Click="Tool_Click" Tag="Trim"
                               Style="{StaticResource ToolToggleStyle}">
