@@ -1566,14 +1566,74 @@ public static class Audit
             $"остальные целы={othersIntact}{bad}; граница цела={crossIntact}; линий={sk.Lines.Count}");
     }
 
+    // T60 verifies that particles are retained in the published snapshot.
+    static void T60()
+    {
+        var sk = new Sketch();
+        sk.Lines.Add(new LineSeg(0, 0, 200, 0));
+        sk.Lines.Add(new LineSeg(200, 0, 200, 120));
+        sk.Lines.Add(new LineSeg(200, 120, 0, 120));
+        sk.Lines.Add(new LineSeg(0, 120, 0, 0));
+        var zin = new FlowZone { X1 = -4, Y1 = 40, X2 = 4, Y2 = 80, Pressure = 5, Temperature = 20 };
+        zin.Comp = Composition.DefaultAir(); zin.Comp.Ppm = 50000;
+        sk.Zones.Add(zin);
+        sk.Zones.Add(new FlowZone { X1 = 196, Y1 = 40, X2 = 204, Y2 = 80, Pressure = 0, Temperature = 20 });
+        var sol = sk.BuildSolver(4, out var warn);
+        if (sol is null) { Check("T60 частицы в снимке", "сцена строится", false, $"BuildSolver: {warn}"); return; }
+        for (int n = 0; n < 250; n++) sol.StepAdaptive(0.004, 24);
+        var snap = sol.Snap;
+        int live = sol.Particles.Count;
+        int inSnap = snap?.Particles.Length ?? -1;
+        var fMax = typeof(FluidSolver).GetField("MaxParticles",
+            BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static);
+        int cap = fMax is null ? -1 : (int)fMax.GetValue(null)!;
+        Check("T60 частицы существуют и попадают в снимок",
+            "при 5% примеси на входе за 1 с частицы рождаются; снимок содержит ровно столько же, сколько живой список",
+            warn is null && live > 0 && inSnap == live,
+            $"warn={warn ?? "нет"}, живых={live}, в снимке={inSnap}, потолок={cap}");
+    }
+
+    // T61 verifies that at least one particle passes the renderable-grid filter.
+    static void T61()
+    {
+        var sk = new Sketch();
+        sk.Lines.Add(new LineSeg(0, 0, 200, 0));
+        sk.Lines.Add(new LineSeg(200, 0, 200, 120));
+        sk.Lines.Add(new LineSeg(200, 120, 0, 120));
+        sk.Lines.Add(new LineSeg(0, 120, 0, 0));
+        var zin = new FlowZone { X1 = -4, Y1 = 40, X2 = 4, Y2 = 80, Pressure = 5, Temperature = 20 };
+        zin.Comp = Composition.DefaultAir(); zin.Comp.Ppm = 50000;
+        sk.Zones.Add(zin);
+        sk.Zones.Add(new FlowZone { X1 = 196, Y1 = 40, X2 = 204, Y2 = 80, Pressure = 0, Temperature = 20 });
+        var sol = sk.BuildSolver(4, out var warn);
+        if (sol is null) { Check("T61 частицы рисуемы", "сцена строится", false, $"BuildSolver: {warn}"); return; }
+        for (int n = 0; n < 250; n++) sol.StepAdaptive(0.004, 24);
+        int drawable = 0; double minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue;
+        foreach (var (x, y) in sol.Particles)
+        {
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+            int ci = (int)((x - sol.OriginX) / sol.Cell), cj = (int)((y - sol.OriginY) / sol.Cell);
+            if (ci >= 1 && cj >= 1 && ci < sol.W - 1 && cj < sol.H - 1) drawable++;
+        }
+        double spanX = maxX - minX, spanY = maxY - minY;
+        double gX0 = sol.OriginX, gX1 = sol.OriginX + sol.W * sol.Cell;
+        double gY0 = sol.OriginY, gY1 = sol.OriginY + sol.H * sol.Cell;
+        Check("T61 частицы рисуемы",
+            "координаты частиц в пиксельной конвенции сетки; хотя бы одна частица проходит фильтр отрисовки; при перепаде 5 кПа за 1 с частицы обязаны сместиться более чем на ячейку",
+            warn is null && sol.Particles.Count > 0 && drawable > 0 && spanX > sol.Cell,
+            $"частиц={sol.Particles.Count}, рисуемых={drawable}; X частиц {N(minX)}…{N(maxX)} при сетке {N(gX0)}…{N(gX1)}; " +
+            $"Y частиц {N(minY)}…{N(maxY)} при сетке {N(gY0)}…{N(gY1)}; разброс X={N(spanX)} px, Y={N(spanY)} px, px/м={N(sol.Cell / sol.Dx)}");
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 42 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 44 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32), ("T33", T33), ("T34", T34), ("T35", T35), ("T36", T36), ("T37", T37), ("T38", T38), ("T39", T39), ("T40", T40), ("T41", T41), ("T42", T42), ("T43", T43), ("T44", T44), ("T45", T45), ("T46", T46), ("T47", T47), ("T48", T48), ("T49", T49), ("T50", T50), ("T51", T51), ("T52", T52), ("T53", T53), ("T55", T55), ("T56", T56), ("T57", T57), ("T58", T58), ("T59", T59) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22), ("T23", T23), ("T24", T24), ("T25", T25), ("T26", T26), ("T27", T27), ("T28", T28), ("T29", T29), ("T30", T30), ("T31", T31), ("T32", T32), ("T33", T33), ("T34", T34), ("T35", T35), ("T36", T36), ("T37", T37), ("T38", T38), ("T39", T39), ("T40", T40), ("T41", T41), ("T42", T42), ("T43", T43), ("T44", T44), ("T45", T45), ("T46", T46), ("T47", T47), ("T48", T48), ("T49", T49), ("T50", T50), ("T51", T51), ("T52", T52), ("T53", T53), ("T55", T55), ("T56", T56), ("T57", T57), ("T58", T58), ("T59", T59), ("T60", T60), ("T61", T61) };
         foreach (var t in tests)
         {
             try { t.Run(); }

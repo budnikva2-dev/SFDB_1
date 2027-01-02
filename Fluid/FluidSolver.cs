@@ -350,6 +350,14 @@ public class FluidSolver
              + (arr[Vi(i0, j1)] * (1 - sx) + arr[Vi(i1, j1)] * sx) * sy;
     }
 
+    /// <summary>Samples velocity using the particle grid's world-pixel coordinate convention.</summary>
+    double SampleUPx(float[] arr, double xPx, double yPx)
+        => SampleU(arr, (xPx - OriginX) / Cell * Dx + OriginX, (yPx - OriginY) / Cell * Dx + OriginY);
+
+    /// <summary>Samples velocity using the particle grid's world-pixel coordinate convention.</summary>
+    double SampleVPx(float[] arr, double xPx, double yPx)
+        => SampleV(arr, (xPx - OriginX) / Cell * Dx + OriginX, (yPx - OriginY) / Cell * Dx + OriginY);
+
     // ---------- Основной шаг по физическому времени dt [с] ----------
 
     /// <summary>Ячейковые (усреднённые с граней) скорости для визуализации и пробы.</summary>
@@ -1120,17 +1128,17 @@ public class FluidSolver
             if (pk < 0) break;
             int pi = pk % W, pj = pk / W;
             // спавн в первой внутренней ячейке со случайным смещением (не в порту — иначе частица сразу гибнет)
-            Particles.Add(((float)(OriginX + (pi + 0.15 + 0.7 * rnd.NextDouble()) * Dx),
-                           (float)(OriginY + (pj + 0.15 + 0.7 * rnd.NextDouble()) * Dx)));
+            Particles.Add(((float)(OriginX + (pi + 0.15 + 0.7 * rnd.NextDouble()) * Cell),
+                           (float)(OriginY + (pj + 0.15 + 0.7 * rnd.NextDouble()) * Cell)));
         }
 
         var dead = new List<int>();
         for (int p = 0; p < Particles.Count; p++)
         {
             var (x, y) = Particles[p];
-            float u = (float)SampleU(U, x, y), v = (float)SampleV(V, x, y);
-            float nx = x + u * (float)dt, ny = y + v * (float)dt;
-            int ci = (int)((nx - OriginX) / Dx), cj = (int)((ny - OriginY) / Dx);
+            float u = (float)SampleUPx(U, x, y), v = (float)SampleVPx(V, x, y);
+            float nx = (float)(x + u * dt * (Cell / Dx)), ny = (float)(y + v * dt * (Cell / Dx));
+            int ci = (int)((nx - OriginX) / Cell), cj = (int)((ny - OriginY) / Cell);
             if (ci < 0 || cj < 0 || ci >= W || cj >= H || Solid[Ci(ci, cj)] != 0 || PortZone[Ci(ci, cj)] >= 0)
                 dead.Add(p);
             else Particles[p] = (nx, ny);
