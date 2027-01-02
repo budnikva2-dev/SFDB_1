@@ -8,6 +8,18 @@ public class WallNode
     public WallNode(double x, double y) { X = x; Y = y; }
 }
 
+/// <summary>Что находится под курсором. Решение принимает модель, а не окно —
+/// поэтому оно проверяется тестами без мыши и без окна.</summary>
+public enum PickKind { None, Node, Junction, Zone, Wall }
+
+public struct PickTarget
+{
+    public PickKind Kind;
+    public LineSeg? Line;
+    public int Index;          // индекс промежуточного узла в Line.Nodes
+    public FlowZone? Zone;
+}
+
 /// <summary>Примитив-линия (отрезок) контура. Несёт параметры теплообмена через стенку.</summary>
 public class LineSeg
 {
@@ -84,6 +96,33 @@ public class Sketch
         }
         return best;
     }
+
+    /// <summary>Что под курсором (координаты эскиза). Приоритет: промежуточный узел → стык
+    /// (конец стенки) → порт → стенка. Радиусы заданы в ЭКРАННЫХ пикселях и делятся на масштаб,
+    /// поэтому захват постоянен на экране при любом зуме. При равном приоритете выигрывает
+    /// первый по порядку в списке.</summary>
+    public PickTarget PickAt(double x, double y, double zoom, double nodePx = 5, double wallPx = 9)
+    {
+        double z = Math.Max(0.05, zoom);
+        double rNode = nodePx / z, rWall = wallPx / z;
+        foreach (var l in Lines)
+            for (int i = 0; i < l.Nodes.Count; i++)
+                if (Dist(x, y, l.Nodes[i].X, l.Nodes[i].Y) <= rNode)
+                    return new PickTarget { Kind = PickKind.Node, Line = l, Index = i };
+        foreach (var l in Lines)
+            if (Dist(x, y, l.X1, l.Y1) <= rNode || Dist(x, y, l.X2, l.Y2) <= rNode)
+                return new PickTarget { Kind = PickKind.Junction, Line = l };
+        foreach (var zz in Zones)
+            if (x >= Math.Min(zz.X1, zz.X2) && x <= Math.Max(zz.X1, zz.X2)
+                && y >= Math.Min(zz.Y1, zz.Y2) && y <= Math.Max(zz.Y1, zz.Y2))
+                return new PickTarget { Kind = PickKind.Zone, Zone = zz };
+        LineSeg? best = null; double bd = rWall;
+        foreach (var l in Lines) { double d = DistToSeg(x, y, l); if (d < bd) { bd = d; best = l; } }
+        return best is null ? new PickTarget { Kind = PickKind.None } : new PickTarget { Kind = PickKind.Wall, Line = best };
+    }
+
+    static double Dist(double ax, double ay, double bx, double by)
+    { double dx = ax - bx, dy = ay - by; return Math.Sqrt(dx * dx + dy * dy); }
 
     /// <summary>Замкнут ли контур: ни один конец линии не висит в воздухе.</summary>
     public bool IsClosed(double tol = 1.5)

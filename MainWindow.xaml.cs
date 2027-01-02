@@ -52,6 +52,7 @@ public partial class MainWindow : Window
     bool GeometryEditable => uiMode == UiMode.Constructor && !running;
 
     readonly Canvas nodeLayer = new() { IsHitTestVisible = false };
+    string baseTitle = "";   // заголовок окна из XAML; режим дописывается к нему, сетка фона не трогается
 
     /// <summary>Единственный писатель вида режима. Режим не пишется в Status — его затирает
     /// сообщение о стационарном состоянии (урок B8).</summary>
@@ -61,7 +62,8 @@ public partial class MainWindow : Window
         ModeBadge.Text = ctor ? "◌ КОНСТРУКТОР · правка разрешена" : "● РАСЧЁТ · правка запрещена";
         ModeBadge.Foreground = new SolidColorBrush(ctor ? Color.FromRgb(0xFF, 0xD4, 0x79) : Color.FromRgb(0x7C, 0xEF, 0xA8));
         ModeBadgeBg.Background = new SolidColorBrush(ctor ? Color.FromRgb(0x4A, 0x3A, 0x1A) : Color.FromRgb(0x1B, 0x4A, 0x2E));
-        Scene.Background = ctor ? new SolidColorBrush(Color.FromArgb(30, 0xFF, 0xD4, 0x79)) : Brushes.Transparent;
+        // Сетка фона (DrawingBrush в XAML) не затирается: режим виден в заголовке окна и бейдже.
+        Title = baseTitle + (ctor ? " — КОНСТРУКТОР" : " — РАСЧЁТ");
         nodeLayer.Visibility = ctor ? Visibility.Visible : Visibility.Collapsed;
         RebuildNodeLayer();
     }
@@ -177,6 +179,7 @@ public partial class MainWindow : Window
         UpdateContourChip();
         Canvas.SetZIndex(nodeLayer, 6);
         Scene.Children.Add(nodeLayer);
+        baseTitle = Title;
         ApplyUiMode();
         lastSavedJson = SketchJson();
         StartAutosave();
@@ -590,39 +593,45 @@ public partial class MainWindow : Window
         if (zoneStart is not null) { zoneStart = null; if (zonePreview is not null) { Scene.Children.Remove(zonePreview); zonePreview = null; } }
         if (wasBusy) return;   // ПКМ завершает незаконченное построение и не открывает меню
 
-        // Порт конкретнее стенки: ПКМ по площади порта открывает порт даже если курсор попал
-        // на штрих линии стенки (линия лежит выше порта по Z и перехватывает событие).
+        var wp = e.GetPosition(Scene);
+        var pick = sketch.PickAt(wp.X, wp.Y, zoom);
+        switch (pick.Kind)
         {
-            var wp0 = e.GetPosition(Scene);
-            foreach (var z in sketch.Zones.ToArray())
-            {
-                double x0 = Math.Min(z.X1, z.X2), x1 = Math.Max(z.X1, z.X2);
-                double y0 = Math.Min(z.Y1, z.Y2), y1 = Math.Max(z.Y1, z.Y2);
-                if (wp0.X >= x0 && wp0.X <= x1 && wp0.Y >= y0 && wp0.Y <= y1)
+            case PickKind.Node:
+                if (!EnterConstructorIfAllowed()) return;
+                pick.Line!.Nodes.RemoveAt(pick.Index);
+                RebuildLineView(pick.Line!);
+                RebuildNodeLayer();
+                UpdateContourChip();
+                Status.Foreground = Brushes.LightGreen;
+                Status.Text = "Узел удалён — стенка спрямлена через соседей. Нажмите ▶ ПУСК для пересчёта на новой геометрии";
+                return;
+            case PickKind.Junction:
+                // Решение владельца: стык не удаляется — иначе контур разомкнётся или потребуется
+                // неоднозначное слияние характеристик двух стенок.
+                Status.Foreground = Brushes.Orange;
+                Status.Text = "Это стык стенок — он не удаляется. Удалите стенку ластиком или правьте её промежуточные узлы";
+                return;
+            case PickKind.Zone:
+                if (tool == Tool.Eraser) { if (!EnterConstructorIfAllowed()) return; RemoveZone(pick.Zone!); }
+                else EditZone(pick.Zone!);
+                return;
+            case PickKind.Wall:
                 {
-                    if (tool == Tool.Eraser) RemoveZone(z); else EditZone(z);
+                    var wl = pick.Line!;
+                    var wm = new ContextMenu { Style = (Style)FindResource("DarkContextMenu") };
+                    var mi = new MenuItem { Header = $"Стенка: h = {wl.HWall:0.###} Вт/(м²·К), T = {wl.TWall:0.##} °C" };
+                    mi.Style = (Style)FindResource("DarkMenuItem");
+                    mi.Click += (_, _) => EditWall(wl);
+                    wm.Items.Add(mi);
+                    wm.Placement = PlacementMode.MousePoint;
+                    wm.IsOpen = true;
                     return;
                 }
-            }
         }
-
-        // ПКМ по стенке — параметры теплообмена через неё
-        if (NearestLine(e.GetPosition(Scene)) is { } wl)
-        {
-            var wm = new ContextMenu { Style = (Style)FindResource("DarkContextMenu") };
-            var mi = new MenuItem { Header = $"Стенка: h = {wl.HWall:0.###} Вт/(м²·К), T = {wl.TWall:0.##} °C" };
-            mi.Style = (Style)FindResource("DarkMenuItem");
-            mi.Click += (_, _) => EditWall(wl);
-            wm.Items.Add(mi);
-            wm.Placement = PlacementMode.MousePoint;
-            wm.IsOpen = true;
-            return;
-        }
-
         // ПКМ по расчётной области — меню с параметрами точки (вектор/давление/расход/температура/состав)
         if (solver is not null && running)
         {
-            var wp = e.GetPosition(Scene);
             var menu = BuildProbeMenu(wp);
             if (menu is not null)
             {
@@ -1167,7 +1176,6 @@ public partial class MainWindow : Window
             running = false; StartBtn.Content = "▶ ПУСК";
             uiMode = UiMode.Constructor;
             restartNote = "";
-            ApplyUiMode();
             foreach (var v in lineViews.Values) Scene.Children.Remove(v);
             foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
             lineViews.Clear(); zoneViews.Clear();
@@ -1182,8 +1190,8 @@ public partial class MainWindow : Window
             foreach (var z in loaded.Zones) { zoneViews[z] = MakeZoneView(z); sketch.Zones.Add(z); }
             foreach (var gt in loaded.Gates) { gateViews[gt] = MakeGateView(gt); sketch.Gates.Add(gt); }
             pruned = PruneAndRefresh();
-            SetModeBadge(false, "ГОТОВО К РАСЧЁТУ");
             UpdateContourChip();
+            ApplyUiMode();   // B11: ПОСЛЕ замены линий — метки строятся по НОВОМУ эскизу
             return true;
         }
         catch (Exception ex) { Status.Text = "Ошибка открытия: " + ex.Message; return false; }
@@ -1396,6 +1404,9 @@ public partial class MainWindow : Window
     /// <summary>Явный индикатор: идёт динамика или стационарное состояние рассчитано.</summary>
     void SetModeBadge(bool isSteady, string? label = null)
     {
+        // B11: режим — единственный источник вида бейджа. В конструкторе никакая другая
+        // надпись («ГОТОВО К РАСЧЁТУ» и т.п.) не имеет права переписать режим.
+        if (uiMode == UiMode.Constructor) { ApplyUiMode(); return; }
         if (label is not null)
         {
             ModeBadge.Text = "◌ " + label;
@@ -1741,7 +1752,6 @@ public partial class MainWindow : Window
         if (!EnterConstructorIfAllowed()) return;
         running = false; StartBtn.Content = "▶ ПУСК";
         uiMode = UiMode.Constructor;
-        ApplyUiMode();
         foreach (var v in lineViews.Values) Scene.Children.Remove(v);
         foreach (var v in zoneViews.Values) Scene.Children.Remove(v);
         foreach (var v in gateViews.Values) Scene.Children.Remove(v);
@@ -1751,7 +1761,7 @@ public partial class MainWindow : Window
         if (rubberLine is not null) { Scene.Children.Remove(rubberLine); rubberLine = null; }
         rubberLine = null; pending = null; solverGen++; stepping = false; solver = null; fieldBmp = null;
         Status.Text = "";
-        SetModeBadge(false, "ГОТОВО К РАСЧЁТУ");
         UpdateContourChip();
+        ApplyUiMode();   // B11: после очистки — бейдж и метки соответствуют пустому эскизу
     }
 }

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 
 namespace SFDB_1.Fluid;
 
@@ -593,14 +594,137 @@ public static class Audit
             $"предупреждение {warn ?? "нет"}; сетка {sol?.W}x{sol?.H}, OriginX {N(sol?.OriginX ?? 0)}; ячейка узла i={i}, j={j}, Solid={v} (ожидается 1)");
     }
 
+    // T20 — порт конкретнее стенки: клик по штриху стенки внутри порта выбирает ПОРТ
+    static void T20()
+    {
+        var sk = new Sketch();
+        sk.Lines.Add(new LineSeg(0, 0, 200, 0));
+        sk.Lines.Add(new LineSeg(200, 0, 200, 200));
+        sk.Lines.Add(new LineSeg(200, 200, 0, 200));
+        sk.Lines.Add(new LineSeg(0, 200, 0, 0));
+        sk.Zones.Add(new FlowZone { X1 = -4, Y1 = 80, X2 = 4, Y2 = 120 });
+        var a = sk.PickAt(0, 100, 1.0);      // на штрихе левой стенки И внутри порта
+        var b = sk.PickAt(100, 0, 1.0);      // на штрихе верхней стенки вне порта
+        var c = sk.PickAt(0, 0, 1.0);        // угол — стык
+        var d = sk.PickAt(150, 150, 1.0);    // внутри области, далеко от стенок
+        Check("T20 приоритет порта над штрихом стенки",
+            "порт выбирается и в центре, и на штрихе стенки внутри него; вне порта — стенка; в углу — стык",
+            a.Kind == PickKind.Zone && b.Kind == PickKind.Wall && c.Kind == PickKind.Junction && d.Kind == PickKind.None,
+            $"(0;100)={a.Kind} (ожидается Zone), (100;0)={b.Kind} (Wall), (0;0)={c.Kind} (Junction), (150;150)={d.Kind} (None)");
+    }
+
+    // T21 — узел приоритетнее стенки; радиус захвата постоянен на ЭКРАНЕ (делится на зум)
+    static void T21()
+    {
+        var sk = new Sketch();
+        var top = new LineSeg(0, 0, 200, 0);
+        top.Nodes.Add(new WallNode(100, -30));
+        sk.Lines.Add(top);
+        sk.Lines.Add(new LineSeg(200, 0, 200, 200));
+        sk.Lines.Add(new LineSeg(200, 200, 0, 200));
+        sk.Lines.Add(new LineSeg(0, 200, 0, 0));
+        var a = sk.PickAt(100, -30, 1.0);    // точно в узле
+        var b = sk.PickAt(103, -30, 1.0);    // 3 ед. от узла, радиус 5 → узел
+        var c = sk.PickAt(103, -30, 4.0);    // тот же экран отступ при зуме 4: радиус 1.25 → уже стенка
+        var d = sk.PickAt(200, 0, 1.0);      // стык
+        Check("T21 приоритет узла и экранный радиус захвата",
+            "узел выбирается в радиусе 5 экранных px; при зуме 4 мировая зона захвата в 4 раза уже",
+            a.Kind == PickKind.Node && a.Index == 0 && ReferenceEquals(a.Line, top)
+            && b.Kind == PickKind.Node && c.Kind == PickKind.Wall && d.Kind == PickKind.Junction,
+            $"узел={a.Kind}/idx{a.Index}, +3ед при z1={b.Kind} (Node), +3ед при z4={c.Kind} (Wall), стык={d.Kind} (Junction)");
+    }
+
+    // T22 — удаление промежуточного узла не размыкает контур (узлы не участвуют в замкнутости)
+    static void T22()
+    {
+        var sk = new Sketch();
+        var top = new LineSeg(0, 0, 200, 0);
+        top.Nodes.Add(new WallNode(100, -30));
+        sk.Lines.Add(top);
+        sk.Lines.Add(new LineSeg(200, 0, 200, 200));
+        sk.Lines.Add(new LineSeg(200, 200, 0, 200));
+        sk.Lines.Add(new LineSeg(0, 200, 0, 0));
+        bool closedBefore = sk.IsClosed();
+        int chainBefore = top.Chain().Length;
+        top.Nodes.RemoveAt(0);
+        bool closedAfter = sk.IsClosed();
+        int chainAfter = top.Chain().Length;
+        Check("T22 удаление узла не размыкает контур",
+            "замкнутость определяется концами стенок; удаление промежуточного узла её не меняет",
+            closedBefore && closedAfter && chainBefore == 3 && chainAfter == 2,
+            $"замкнут до={closedBefore}, после={closedAfter}; точек цепочки {chainBefore} -> {chainAfter}");
+    }
+
+    /// <summary>Проверка выбора цели под курсором на РЕАЛЬНОМ эскизе: чем является каждая
+    /// точка порта, включая точки на штрихе стенки внутри порта. Мышь не требуется.</summary>
+    public static string RunPick(string jsonPath)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("SFDB_1 · ВЫБОР ЦЕЛИ ПОД КУРСОРОМ (без мыши) · приоритет: узел → стык → порт → стенка");
+        Sketch sk;
+        try
+        {
+            var opt = new JsonSerializerOptions { IncludeFields = true, WriteIndented = true };
+            sk = JsonSerializer.Deserialize<Sketch>(File.ReadAllText(jsonPath), opt)!;
+        }
+        catch (Exception ex) { FailCount = 1; sb.AppendLine("НЕ УДАЛОСЬ ПРОЧИТАТЬ ЭСКИЗ: " + ex.Message); return sb.ToString(); }
+        sb.AppendLine($"Файл {Path.GetFileName(jsonPath)}: линий {sk.Lines.Count}, портов {sk.Zones.Count}, арматуры {sk.Gates.Count}");
+        int bad = 0, tested = 0;
+        for (int zi = 0; zi < sk.Zones.Count; zi++)
+        {
+            var z = sk.Zones[zi];
+            double x0 = Math.Min(z.X1, z.X2), x1 = Math.Max(z.X1, z.X2);
+            double y0 = Math.Min(z.Y1, z.Y2), y1 = Math.Max(z.Y1, z.Y2);
+            double cx = 0.5 * (x0 + x1), cy = 0.5 * (y0 + y1);
+            var pc = sk.PickAt(cx, cy, 1.0);
+            sb.AppendLine($"  Порт {zi + 1}: T={z.Temperature:F1} C, P={z.Pressure:F3} кПа, [{x0:F0};{y0:F0}]..[{x1:F0};{y1:F0}]; центр → {pc.Kind}");
+            if (pc.Kind != PickKind.Zone) bad++;
+            tested++;
+            int onWall = 0, wrong = 0;
+            foreach (var l in sk.Lines)
+            {
+                var pts = l.Chain();
+                for (int s = 0; s + 1 < pts.Length; s++)
+                    for (int t = 0; t <= 100; t++)
+                    {
+                        double f = t / 100.0;
+                        double px = pts[s].X + (pts[s + 1].X - pts[s].X) * f;
+                        double py = pts[s].Y + (pts[s + 1].Y - pts[s].Y) * f;
+                        if (px < x0 || px > x1 || py < y0 || py > y1) continue;
+                        bool nearNode = false;   // вблизи узлов/стыков их приоритет законен
+                        foreach (var m in sk.Lines)
+                        {
+                            if (Math.Abs(px - m.X1) + Math.Abs(py - m.Y1) < 8) nearNode = true;
+                            if (Math.Abs(px - m.X2) + Math.Abs(py - m.Y2) < 8) nearNode = true;
+                            foreach (var nd in m.Nodes) if (Math.Abs(px - nd.X) + Math.Abs(py - nd.Y) < 8) nearNode = true;
+                        }
+                        if (nearNode) continue;
+                        onWall++;
+                        if (sk.PickAt(px, py, 1.0).Kind != PickKind.Zone) wrong++;
+                    }
+            }
+            sb.AppendLine($"    точек на штрихе стенки внутри порта: {onWall}, выбран НЕ порт: {wrong} (ожидается 0)");
+            bad += wrong; tested += onWall;
+        }
+        foreach (var l in sk.Lines)
+        {
+            var pts = l.Chain(); int m = pts.Length / 2;
+            double mx = 0.5 * (pts[m - 1].X + pts[m].X), my = 0.5 * (pts[m - 1].Y + pts[m].Y);
+            sb.AppendLine($"  Стенка '{l.Name}' h={l.HWall:0.###} T={l.TWall:0.##}, узлов {l.Nodes.Count}, середина → {sk.PickAt(mx, my, 1.0).Kind}");
+        }
+        sb.AppendLine($"ИТОГ: проверено точек {tested}, ошибочных выборов {bad}");
+        FailCount = bad > 0 ? 1 : 0;
+        return sb.ToString();
+    }
+
     public static string RunAll()
     {
         FailCount = 0; log = new StringBuilder();
-        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 17 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
+        log.AppendLine("SFDB_1 · АУДИТ ТОЧНОСТИ · круг 18 · сетка cell=4 (Dx=0.04 м), кольцо стенок");
         log.AppendLine("Эталоны — законы сохранения и аналитические формулы; пороги не подгонялись.");
         var tests = new (string Name, Action Run)[]
             { ("T1", T1), ("T2", T2), ("T3", T3), ("T4", T4), ("T5", T5), ("T6", T6),
-              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19) };
+              ("T7", T7), ("T8", T8), ("T9", T9), ("T10", T10), ("T11", T11), ("T12", T12), ("T13", T13), ("T14", T14), ("T15", T15), ("T16", T16), ("T17", T17), ("T18", T18), ("T19", T19), ("T20", T20), ("T21", T21), ("T22", T22) };
         foreach (var t in tests)
         {
             try { t.Run(); }
